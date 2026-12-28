@@ -48,6 +48,12 @@ All alarm state transitions share a common **AlarmModel** serialized as Map:
 
 **Critical**: `scheduledTimeUtcMs` is always milliseconds since epoch in UTC. Dart layer converts to UTC via `time.toUtc().millisecondsSinceEpoch`.
 
+**Repeating alarms**: `platformMeta['timeOfDay']` holds `{hour, minute, weekdays}` (ISO weekdays, empty = once).
+`scheduledTimeUtcMs` is only the next occurrence. Android books the next one as soon as the alarm rings
+(`AlarmScheduler.bookNextOccurrence`) and writes it to Room when the alarm is stopped. iOS 26+ uses AlarmKit's weekly
+schedule, and a snooze is a second AlarmKit alarm (`alarmKitSnoozeId`). Take `AlarmScheduler.LOCK` around every
+read-change-book sequence on Android.
+
 ## Platform-Specific Conventions
 
 ### Android (Kotlin, API 24+)
@@ -403,6 +409,11 @@ Dart app should listen to `AlarmPlus.events` and handle error types.
 21. [ ] Android: a custom sound that can't be played fails on every retry, and the alarm stays silent. It should fall back to the default alarm sound.
 22. [ ] iOS 15-25: two alarms scheduled at the same moment can lose one's Stop and Snooze buttons, because `scheduleNotification` reads and writes the notification categories without waiting for the other.
 
+23. [ ] Android: if the ringing service can't start, a repeating alarm isn't booked again until the app is opened, the phone restarts or the clock changes.
+24. [ ] iOS 15-25: canceling or deleting an alarm while its notification image is downloading doesn't stop it. A repeating one then rings every week.
+25. [ ] iOS 15-25: more than 64 pending notifications are dropped by iOS without an error (a daily alarm uses 7).
+26. [ ] Android: `cancel()` at the very moment an alarm fires is ignored, and a repeating alarm goes on. `delete()` works.
+
 ## File Structure Reference
 
 ```
@@ -423,6 +434,7 @@ android/src/main/kotlin/com/psb/alarm_plus/
   ├─ AlarmPlusPlugin.kt                    # Main plugin, channel handler
   ├─ core/                                 # Core scheduling & utility logic
   │   ├─ AlarmScheduler.kt                 # Exact alarm scheduling with AlarmManager
+  │   ├─ AlarmTimeOfDay.kt                 # Local time + weekdays, next occurrence
   │   ├─ AlarmEventDispatcher.kt           # EventChannel stream emission
   │   ├─ AlarmPermissionManager.kt         # Permission checking & enforcement
   │   ├─ AlarmNotificationResponseMapper.kt # Maps notification intents to events
@@ -452,7 +464,7 @@ ios/alarm_plus/                          # Swift Package
       │   ├─ AlarmManager.swift            # PluginAlarmManager: scheduling + state machine
       │   └─ AlarmKitIntegration.swift     # AlarmKit metadata type (iOS 26+)
       ├─ Services/                         # NotificationService, AudioService, AlarmStore, AssetResolver
-      ├─ Models/                           # AlarmRecord, AlarmEvent, PermissionStatus
+      ├─ Models/                           # AlarmRecord, AlarmEvent, AlarmTimeOfDay, PermissionStatus
       └─ Utils/                            # Constants, Sanitizer, MainThread
 ```
 

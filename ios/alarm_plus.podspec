@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'alarm_plus'
-  s.version          = '0.2.1'
+  s.version          = '0.3.0'
   s.summary          = 'Reliability-first cross-platform alarm plugin for Flutter.'
   s.description      = <<-DESC
 Reliability-first cross-platform alarm plugin for Flutter:

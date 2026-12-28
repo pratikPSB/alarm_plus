@@ -32,6 +32,8 @@ public class AlarmPlusPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
       manager.triggerNow(data: args["data"] as? [String: Any] ?? [:], settings: args["notificationSettings"] as? [String: Any], result: result)
     case "schedule":
       manager.schedule(args: call.arguments as? [String: Any] ?? [:], result: result)
+    case "scheduleAtTimeOfDay":
+      manager.scheduleAtTimeOfDay(args: call.arguments as? [String: Any] ?? [:], result: result)
     case "cancel":
       let id = (call.arguments as? [String: Any])?["id"] as? String ?? ""
       manager.cancel(id: id, result: result)

@@ -1,3 +1,23 @@
+## 0.3.0
+
+- New `scheduleAtTimeOfDay()`: rings at a local time of day, once or every week on the chosen `weekdays`. The repeat runs natively, so it goes on when the app is never opened, and it keeps the local time when the time zone or daylight saving changes.
+
+### Android
+
+- Alarms are booked again when the app starts. Previously a force stop dropped them until the next reboot. An alarm whose time has already passed isn't rung late by this.
+- Alarms are booked again when the exact-alarm permission is given back.
+- An alarm that was ringing when the phone restarted, or when the app was updated or killed, no longer stays `triggered`.
+- One alarm that can't be booked after a reboot no longer stops the others from being booked.
+- `getLaunchAlarm()` ignores an alarm that is scheduled for later.
+
+### iOS
+
+- iOS 26+: a repeating alarm keeps its weekly schedule when it is snoozed.
+- iOS 26+: an alarm that the system stopped while the app wasn't running is reported as `stopped`.
+- iOS 26+: deleting or canceling an alarm while it is being scheduled removes it.
+- iOS 15-25: `delete()` stops the alarm's sound.
+- iOS 15-25: an alarm on several weekdays shows no picture in its notification. Each weekday uses one of the 64 notifications that iOS allows per app.
+
 ## 0.2.1
 
 - **Requires Flutter 3.44 / Dart 3.12 or newer.** The iOS Swift Package already needed it.

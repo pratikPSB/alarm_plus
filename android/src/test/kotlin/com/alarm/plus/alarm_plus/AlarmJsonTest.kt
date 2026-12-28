@@ -17,9 +17,9 @@ internal class AlarmJsonTest {
     )
 
     @Test
-    fun withNotificationSettings_keepsSettingsThroughTriggerAndSnooze() {
-        val triggered = AlarmJson.withNotificationSettings(storedMeta, mapOf("source" to "receiver"))
-        val snoozed = AlarmJson.withNotificationSettings(
+    fun withAlarmSettings_keepsSettingsThroughTriggerAndSnooze() {
+        val triggered = AlarmJson.withAlarmSettings(storedMeta, mapOf("source" to "receiver"))
+        val snoozed = AlarmJson.withAlarmSettings(
             AlarmJson.toJson(triggered),
             mapOf("snoozeMinutes" to 10)
         )
@@ -35,9 +35,9 @@ internal class AlarmJsonTest {
     }
 
     @Test
-    fun withNotificationSettings_returnsMetaWhenNothingWasStored() {
+    fun withAlarmSettings_returnsMetaWhenNothingWasStored() {
         val meta = mapOf<String, Any?>("source" to "receiver")
-        assertEquals(meta, AlarmJson.withNotificationSettings(null, meta))
-        assertEquals(meta, AlarmJson.withNotificationSettings("not json", meta))
+        assertEquals(meta, AlarmJson.withAlarmSettings(null, meta))
+        assertEquals(meta, AlarmJson.withAlarmSettings("not json", meta))
     }
 }

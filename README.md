@@ -13,6 +13,7 @@ It uses `MethodChannel` + `EventChannel` and does **not** depend on `flutter_loc
   - `initialize`
   - `triggerNow`
   - `schedule`
+  - `scheduleAtTimeOfDay`
   - `cancel`
   - `delete`
   - `stop`
@@ -47,7 +48,7 @@ Add dependency:
 
 ```yaml
 dependencies:
-  alarm_plus: ^0.2.1
+  alarm_plus: ^0.3.0
 ```
 
 ### Android setup
@@ -185,6 +186,20 @@ For advanced volume control, use `VolumeFadeStep`:
 ```
 
 **Time Handling**: Always pass **local DateTime** to `schedule()`. The plugin automatically converts to UTC internally (`scheduledTimeUtcMs`). The `scheduledTimeLocalIso` field in AlarmModel is for UI display.
+
+### Alarm at a time of day
+
+```dart
+await AlarmPlus.scheduleAtTimeOfDay(
+  id: 'gym',
+  hour: 7,
+  minute: 30,
+  weekdays: {DateTime.monday, DateTime.friday}, // leave out to ring once
+  notificationSettings: const AlarmNotificationSettings(title: 'Gym'),
+);
+```
+
+The repeat is handled natively, so it goes on when the app is never opened. The alarm keeps its local time when the time zone or daylight saving changes. `stop()` and `snooze()` leave the repeat in place; `cancel()` and `delete()` end it.
 
 ### Trigger now
 

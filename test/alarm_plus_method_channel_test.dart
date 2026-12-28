@@ -43,6 +43,34 @@ void main() {
     expect(items.first.status, 'scheduled');
   });
 
+  test(
+    'scheduleAtTimeOfDay sends the local time and sorted weekdays',
+    () async {
+      MethodCall? capturedCall;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (methodCall) async {
+            capturedCall = methodCall;
+            return null;
+          });
+
+      await platform.scheduleAtTimeOfDay(
+        id: 'gym',
+        hour: 7,
+        minute: 30,
+        weekdays: {DateTime.friday, DateTime.monday},
+      );
+
+      expect(capturedCall?.method, 'scheduleAtTimeOfDay');
+      expect(capturedCall?.arguments, {
+        'id': 'gym',
+        'hour': 7,
+        'minute': 30,
+        'weekdays': [1, 5],
+        'data': <String, dynamic>{},
+      });
+    },
+  );
+
   test('permission status maps response', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (methodCall) async {

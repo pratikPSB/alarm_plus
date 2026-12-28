@@ -12,7 +12,9 @@ import com.psb.alarm_plus.core.AlarmLog
 import com.psb.alarm_plus.core.AlarmNotificationResponseMapper
 import com.psb.alarm_plus.core.AlarmPermissionManager
 import com.psb.alarm_plus.core.AlarmScheduler
+import com.psb.alarm_plus.core.AlarmTimeOfDay
 import com.psb.alarm_plus.core.PermissionSettingsFlow
+import com.psb.alarm_plus.data.AlarmEntity
 import com.psb.alarm_plus.data.AlarmRepository
 import com.psb.alarm_plus.runtime.AlarmRingingService
 import com.psb.alarm_plus.runtime.background.AlarmBackgroundIsolatePreferences
@@ -58,6 +60,20 @@ class AlarmPlusPlugin :
             EventChannel(flutterPluginBinding.binaryMessenger, AlarmConstants.EVENT_CHANNEL)
         channel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
+        executor.execute(::restoreWaitingAlarms)
+    }
+
+    // Android drops exact alarms when the app is force-stopped.
+    private fun restoreWaitingAlarms() {
+        try {
+            scheduler.rescheduleAll(
+                repository = repository,
+                hasProcessRestarted = true,
+                includeOverdue = false
+            )
+        } catch (error: Throwable) {
+            AlarmLog.e("plugin", "Failed to restore alarms", error)
+        }
     }
 
     override fun onMethodCall(
@@ -111,13 +127,8 @@ class AlarmPlusPlugin :
                 ContextCompat.startForegroundService(appContext, serviceIntent)
                 null
             }
-            "schedule" -> runAsync(result) {
-                if (!scheduler.canScheduleExactAlarms()) {
-                    throw AlarmException(
-                        AlarmConstants.ERROR_PERMISSION_EXACT_ALARM_DENIED,
-                        "Exact alarm permission denied"
-                    )
-                }
+            "schedule" -> runLocked(result) {
+                requireExactAlarms()
                 val id = call.requiredString("id")
                 val timeUtcMs = call.requiredLong("timeUtcMs")
                 val localIso =
@@ -141,13 +152,35 @@ class AlarmPlusPlugin :
                 scheduler.schedule(entity)
                 null
             }
-            "cancel" -> runAsync(result) {
+            "scheduleAtTimeOfDay" -> runLocked(result) {
+                requireExactAlarms()
+                val timeOfDay = AlarmTimeOfDay(
+                    hour = call.requiredInt("hour"),
+                    minute = call.requiredInt("minute"),
+                    weekdays = call.argument<List<Int>>("weekdays").orEmpty().toSet()
+                )
+                val nextAtMs = timeOfDay.nextTriggerAtMs(System.currentTimeMillis())
+                val entity = repository.upsertScheduled(
+                    id = call.requiredString("id"),
+                    scheduledTimeUtcMs = nextAtMs,
+                    scheduledTimeLocalIso = AlarmRepository.localIsoFromUtcMillis(nextAtMs),
+                    payloadJson = AlarmJson.toJson(call.argument<Map<String, Any?>>("data")),
+                    platformMeta = mapOf(
+                        "notificationSettings" to
+                            call.argument<Map<String, Any?>>("notificationSettings"),
+                        AlarmTimeOfDay.META_KEY to timeOfDay.toMap()
+                    )
+                )
+                scheduler.schedule(entity)
+                null
+            }
+            "cancel" -> runLocked(result) {
                 val id = call.requiredString("id")
                 scheduler.cancel(id)
                 repository.markCanceled(id)
                 null
             }
-            "delete" -> runAsync(result) {
+            "delete" -> runLocked(result) {
                 val id = call.requiredString("id")
                 scheduler.cancel(id)
                 repository.deleteById(id)
@@ -182,6 +215,15 @@ class AlarmPlusPlugin :
             }
             "requestPermissions" -> requestPermissions(result)
             else -> result.notImplemented()
+        }
+    }
+
+    private fun requireExactAlarms() {
+        if (!scheduler.canScheduleExactAlarms()) {
+            throw AlarmException(
+                AlarmConstants.ERROR_PERMISSION_EXACT_ALARM_DENIED,
+                "Exact alarm permission denied"
+            )
         }
     }
 
@@ -226,7 +268,7 @@ class AlarmPlusPlugin :
         if (!intentId.isNullOrBlank()) {
             activityIntent.removeExtra(AlarmConstants.EXTRA_ALARM_ID)
             repository.getById(intentId)
-                ?.takeUnless { it.status in DISMISSED_STATUSES }
+                ?.takeUnless(::isDismissed)
                 ?.let { return repository.toPlatformMap(it) }
         }
 
@@ -238,8 +280,17 @@ class AlarmPlusPlugin :
         }
         prefs.edit { putBoolean(AlarmConstants.PREF_LAUNCH_CONSUMED, true) }
         return repository.getById(id)
-            ?.takeUnless { it.status in DISMISSED_STATUSES }
+            ?.takeUnless(::isDismissed)
             ?.let { repository.toPlatformMap(it) }
+    }
+
+    private fun isDismissed(alarm: AlarmEntity): Boolean =
+        alarm.status in DISMISSED_STATUSES ||
+            alarm.status == AlarmConstants.STATUS_SCHEDULED &&
+            alarm.scheduledTimeUtcMs > System.currentTimeMillis()
+
+    private fun runLocked(result: Result, block: () -> Any?) = runAsync(result) {
+        synchronized(AlarmScheduler.LOCK) { block() }
     }
 
     private fun runAsync(result: Result, block: () -> Any?) {

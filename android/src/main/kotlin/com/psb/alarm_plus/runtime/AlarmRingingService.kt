@@ -63,6 +63,7 @@ class AlarmRingingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         repository = AlarmRepository.getInstance(applicationContext)
         scheduler = AlarmScheduler(applicationContext)
         notificationManager =
@@ -73,27 +74,18 @@ class AlarmRingingService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        val alarmId = intent?.getStringExtra(AlarmConstants.EXTRA_ALARM_ID)
+        if (intent == null) {
+            stopSelf(startId)
+            return START_STICKY
+        }
+        val action = intent.action
+        val alarmId = intent.getStringExtra(AlarmConstants.EXTRA_ALARM_ID)
         if (action != null) {
             ensureForeground(alarmId, null)
         }
         executor.execute {
             try {
-                when (action) {
-                    AlarmConstants.ACTION_TRIGGER -> onTrigger(intent, startId)
-                    AlarmConstants.ACTION_STOP -> onStopAction(alarmId, startId)
-                    AlarmConstants.ACTION_SNOOZE -> onSnoozeAction(
-                        alarmId = alarmId,
-                        minutes = intent.getIntExtra(
-                            AlarmConstants.EXTRA_SNOOZE_MINUTES,
-                            AlarmConstants.DEFAULT_SNOOZE_MINUTES
-                        ),
-                        startId = startId
-                    )
-
-                    else -> AlarmLog.w("service", "Unknown action=$action")
-                }
+                synchronized(AlarmScheduler.LOCK) { handle(action, intent, alarmId, startId) }
             } catch (error: Throwable) {
                 AlarmLog.e("service", "Error handling action=$action", error)
                 emitError(
@@ -104,6 +96,23 @@ class AlarmRingingService : Service() {
             }
         }
         return START_STICKY
+    }
+
+    private fun handle(action: String?, intent: Intent, alarmId: String?, startId: Int) {
+        when (action) {
+            AlarmConstants.ACTION_TRIGGER -> onTrigger(intent, startId)
+            AlarmConstants.ACTION_STOP -> onStopAction(alarmId, startId)
+            AlarmConstants.ACTION_SNOOZE -> onSnoozeAction(
+                alarmId = alarmId,
+                minutes = intent.getIntExtra(
+                    AlarmConstants.EXTRA_SNOOZE_MINUTES,
+                    AlarmConstants.DEFAULT_SNOOZE_MINUTES
+                ),
+                startId = startId
+            )
+
+            else -> AlarmLog.w("service", "Unknown action=$action")
+        }
     }
 
     private fun onTrigger(intent: Intent, startId: Int) {
@@ -122,7 +131,10 @@ class AlarmRingingService : Service() {
         }
 
         val now = System.currentTimeMillis()
-        val driftMs = now - alarm.scheduledTimeUtcMs
+        val driftMs = now - intent.getLongExtra(
+            AlarmConstants.EXTRA_SCHEDULED_UTC_MS,
+            alarm.scheduledTimeUtcMs
+        )
         val retryCount = intent.getIntExtra(
             AlarmConstants.EXTRA_RETRY_COUNT,
             alarm.retryCount
@@ -137,12 +149,14 @@ class AlarmRingingService : Service() {
             driftMs = driftMs,
             retryCount = retryCount,
             nextRetryAtMs = null,
-            platformMeta = AlarmJson.withNotificationSettings(
+            platformMeta = AlarmJson.withAlarmSettings(
                 alarm.platformMetaJson,
                 mapOf("source" to "receiver")
             )
         )
         setLaunchAlarmId(alarm.id)
+        // Survives the process being killed while the alarm rings.
+        bookSafely(alarm) { scheduler.bookNextOccurrence(alarm) }
 
         try {
             ensureForeground(alarm.id, alarm)
@@ -181,8 +195,12 @@ class AlarmRingingService : Service() {
         val hasRung = alarm?.status == AlarmConstants.STATUS_TRIGGERED ||
             alarm?.status == AlarmConstants.STATUS_ERROR
         if (hasRung) repository.markStopped(id)
+        val stopped = repository.getById(id)
+        if (hasRung && stopped != null) {
+            bookSafely(stopped) { scheduler.moveToNextOccurrence(stopped, repository) }
+        }
         clearLaunchAlarmId(id)
-        repository.getById(id)?.let {
+        stopped?.let {
             AlarmEventDispatcher.emit(
                 event(
                     type = AlarmConstants.EVENT_TYPE_STOPPED,
@@ -192,6 +210,19 @@ class AlarmRingingService : Service() {
             )
         }
         AlarmLog.i("service", "Stopped id=$id")
+    }
+
+    private fun bookSafely(alarm: AlarmEntity, book: () -> Unit) {
+        try {
+            book()
+        } catch (error: Throwable) {
+            AlarmLog.e("service", "Next occurrence not scheduled id=${alarm.id}", error)
+            emitError(
+                id = alarm.id,
+                code = AlarmConstants.ERROR_SCHEDULE_FAILED,
+                message = error.message ?: "Unknown error"
+            )
+        }
     }
 
     private fun onSnoozeAction(alarmId: String?, minutes: Int, startId: Int) {
@@ -223,7 +254,7 @@ class AlarmRingingService : Service() {
             status = AlarmConstants.STATUS_SNOOZED,
             retryCount = 0,
             nextRetryAtMs = null,
-            platformMeta = AlarmJson.withNotificationSettings(
+            platformMeta = AlarmJson.withAlarmSettings(
                 existing.platformMetaJson,
                 mapOf(
                     "snoozeMinutes" to minutes,
@@ -280,7 +311,7 @@ class AlarmRingingService : Service() {
             status = AlarmConstants.STATUS_SCHEDULED,
             retryCount = nextRetryCount,
             nextRetryAtMs = nextAtMs,
-            platformMeta = AlarmJson.withNotificationSettings(
+            platformMeta = AlarmJson.withAlarmSettings(
                 existing.platformMetaJson,
                 mapOf(
                     "retryReason" to (cause.message ?: "trigger_failure"),
@@ -769,6 +800,7 @@ class AlarmRingingService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         stopPlayback()
         executor.shutdownNow()
         imageExecutor.shutdownNow()
@@ -776,6 +808,12 @@ class AlarmRingingService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        @Volatile
+        internal var isRunning = false
+            private set
+    }
 
     private sealed interface ImageSource {
         data class Asset(val path: String) : ImageSource

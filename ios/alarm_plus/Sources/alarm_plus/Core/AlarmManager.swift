@@ -85,12 +85,33 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         schedule(record: record, fireDate: fireDate, result: result)
     }
 
+    func scheduleAtTimeOfDay(args: [String: Any], result: @escaping FlutterResult) {
+        guard
+            let id = args["id"] as? String,
+            !id.isEmpty,
+            let timeOfDay = AlarmTimeOfDay(map: args),
+            let fireDate = timeOfDay.nextFireDate()
+        else {
+            result(FlutterError(code: "ERR_INVALID_ARGS", message: "Missing or invalid id/hour/minute/weekdays", details: nil))
+            return
+        }
+
+        let record = makeRecord(
+            id: id,
+            scheduledTimeUtcMs: millis(from: fireDate),
+            payloadJson: jsonString(args["data"] as? [String: Any] ?? [:]),
+            settings: args["notificationSettings"] as? [String: Any],
+            timeOfDay: timeOfDay
+        )
+        schedule(record: record, fireDate: fireDate, result: result)
+    }
+
     func cancel(id: String, result: @escaping FlutterResult) {
         let record = store.getRecord(for: id)
 
 #if canImport(AlarmKit)
-        if #available(iOS 26.0, *), let alarmID = record.flatMap(alarmKitID(for:)) {
-            try? AlarmKit.AlarmManager.shared.cancel(id: alarmID)
+        if #available(iOS 26.0, *), let record {
+            cancelInAlarmKit(record)
         }
 #endif
 
@@ -108,12 +129,13 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         let record = store.getRecord(for: id)
 
 #if canImport(AlarmKit)
-        if #available(iOS 26.0, *), let alarmID = record.flatMap(alarmKitID(for:)) {
-            try? AlarmKit.AlarmManager.shared.cancel(id: alarmID)
+        if #available(iOS 26.0, *), let record {
+            cancelInAlarmKit(record)
         }
 #endif
 
         audioService.cancelAudioTimer(id: id)
+        audioService.stopRinging(id: id)
         notificationService.cancelNotification(for: id)
         store.deleteRecord(for: id)
         result(nil)
@@ -127,7 +149,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             let id = record.id
             record.status = "stopped"
             record.updatedAtMs = currentTimeMillis()
-            allRecords[id] = record
+            allRecords[id] = withNextOccurrence(record)
             store.clearLaunchAlarmId(id)
             emitEvent(AlarmEvent(type: "stopped", id: id, alarm: record))
         }
@@ -135,13 +157,17 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         store.saveAll(allRecords)
 #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
-            for alarmID in ringingRecords.compactMap(alarmKitID(for:)) {
-                try? AlarmKit.AlarmManager.shared.stop(id: alarmID)
-            }
+            ringingRecords.forEach(stopInAlarmKit)
         }
 #endif
         audioService.stopRinging()
         notificationService.removeAllDelivered()
+        if !usesAlarmKit {
+            ringingRecords
+                .compactMap { allRecords[$0.id] }
+                .filter { $0.status == "scheduled" }
+                .forEach(scheduleAudioTimer)
+        }
         result(nil)
     }
 
@@ -166,16 +192,13 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         if #available(iOS 26.0, *) {
             Task { [weak self] in
                 guard let self else { return }
-                if let alarmID = self.alarmKitID(for: record) {
-                    try? AlarmKit.AlarmManager.shared.stop(id: alarmID)
-                }
+                self.stopInAlarmKit(record)
 
                 do {
-                    let scheduledRecord = try await self.scheduleWithAlarmKit(
+                    let scheduledRecord = try await self.snoozeWithAlarmKit(
                         record: record,
                         fireDate: fireDate
                     )
-                    self.store.upsertRecord(scheduledRecord)
                     self.audioService.stopRinging()
                     self.emitEvent(
                         AlarmEvent(
@@ -200,16 +223,32 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             }
         }
         audioService.stopRinging()
-        audioService.scheduleAudioTimer(id: id, fireDate: fireDate) { [weak self] in
-            self?.audioService.startRinging(record: record)
-        }
+        scheduleAudioTimer(for: record)
         emitEvent(AlarmEvent(type: "snoozed", id: id, alarm: record, meta: ["minutes": snoozeMinutes]))
         result(nil)
     }
 
     func getAll(result: @escaping FlutterResult) {
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *), let alarms = try? AlarmKit.AlarmManager.shared.alarms {
+            markFinishedAlarms(in: alarms)
+        }
+#endif
+        if !usesAlarmKit {
+            for var record in store.loadAll().values
+            where record.status == "triggered" && !audioService.isRinging(id: record.id) {
+                record.status = "stopped"
+                store.upsertRecord(withNextOccurrence(record))
+            }
+        }
+
+        let nowMs = currentTimeMillis()
         let records = store.loadAll().values
-            .map { $0.toMap() }
+            .map { record in
+                let isOutdated = ["scheduled", "snoozed"].contains(record.status)
+                    && record.scheduledTimeUtcMs < nowMs
+                return (isOutdated ? withNextOccurrence(record) : record).toMap()
+            }
             .sorted {
                 ($0["scheduledTimeUtcMs"] as? Int64 ?? 0)
                     < ($1["scheduledTimeUtcMs"] as? Int64 ?? 0)
@@ -226,8 +265,9 @@ final class PluginAlarmManager: NotificationServiceDelegate {
 
 #if canImport(AlarmKit)
         if #available(iOS 26.0, *),
-           let alarmID = record.flatMap(alarmKitID(for:)),
-           !isAlerting(alarmID: alarmID) {
+           let record,
+           let alarmID = alarmKitID(for: record),
+           alertingAlarmKitIDs(for: record).isEmpty {
             markAlarmKitStopped(alarmID: alarmID)
             result(nil)
             return
@@ -331,7 +371,8 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         scheduledTimeUtcMs: Int64,
         scheduledTimeLocalIso: String? = nil,
         payloadJson: String?,
-        settings: [String: Any]?
+        settings: [String: Any]?,
+        timeOfDay: AlarmTimeOfDay? = nil
     ) -> AlarmRecord {
         let existing = store.getRecord(for: id)
         var platformMeta: [String: Any] = [:]
@@ -340,6 +381,9 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         }
         if let settings {
             platformMeta["notificationSettings"] = settings
+        }
+        if let timeOfDay {
+            platformMeta[AlarmTimeOfDay.metaKey] = timeOfDay.toMap()
         }
 
         return AlarmRecord(
@@ -359,11 +403,10 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let scheduledRecord = try await self.scheduleWithAlarmKit(
+                    try await self.scheduleWithAlarmKit(
                         record: record,
-                        fireDate: fireDate
+                        schedule: self.alarmKitSchedule(for: record, fireDate: fireDate)
                     )
-                    self.store.upsertRecord(scheduledRecord)
                     result(nil)
                 } catch {
                     self.reportScheduleFailure(record: record, error: error, result: result)
@@ -376,15 +419,37 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         audioService.cancelAudioTimer(id: record.id)
         notificationService.cancelNotification(for: record.id)
         store.upsertRecord(record)
-        notificationService.scheduleNotification(record: record, fireDate: fireDate) { [weak self] error in
+        notificationService.scheduleNotification(
+            record: record,
+            fireDate: fireDate,
+            timeOfDay: AlarmTimeOfDay(record: record)
+        ) { [weak self] error in
             if let error {
                 self?.reportLegacyScheduleFailure(record: record, error: error)
             }
         }
+        scheduleAudioTimer(for: record)
+        result(nil)
+    }
+
+    private func scheduleAudioTimer(for record: AlarmRecord) {
+        let fireDate = Date(timeIntervalSince1970: TimeInterval(record.scheduledTimeUtcMs) / 1000)
         audioService.scheduleAudioTimer(id: record.id, fireDate: fireDate) { [weak self] in
             self?.audioService.startRinging(record: record)
         }
-        result(nil)
+    }
+
+    private func withNextOccurrence(_ record: AlarmRecord) -> AlarmRecord {
+        guard
+            let timeOfDay = AlarmTimeOfDay(record: record),
+            timeOfDay.repeats,
+            let fireDate = timeOfDay.nextFireDate()
+        else { return record }
+        var record = record
+        record.status = "scheduled"
+        record.scheduledTimeUtcMs = millis(from: fireDate)
+        record.scheduledTimeLocalIso = isoFromMillis(record.scheduledTimeUtcMs)
+        return record
     }
 
     private func reportScheduleFailure(
@@ -434,20 +499,61 @@ final class PluginAlarmManager: NotificationServiceDelegate {
 
 #if canImport(AlarmKit)
     @available(iOS 26.0, *)
-    private func scheduleWithAlarmKit(record: AlarmRecord, fireDate: Date) async throws -> AlarmRecord {
-        guard AlarmKit.AlarmManager.shared.authorizationState == .authorized else {
-            throw AlarmKitSchedulingError.notAuthorized
-        }
+    private func alarmKitSchedule(for record: AlarmRecord, fireDate: Date) -> AlarmKit.Alarm.Schedule {
+        guard let timeOfDay = AlarmTimeOfDay(record: record) else { return .fixed(fireDate) }
+        let weekdays: [Locale.Weekday] = [
+            .monday, .tuesday, .wednesday, .thursday, .friday, .saturday, .sunday
+        ]
+        return .relative(
+            .init(
+                time: .init(hour: timeOfDay.hour, minute: timeOfDay.minute),
+                repeats: timeOfDay.repeats ? .weekly(timeOfDay.weekdays.map { weekdays[$0 - 1] }) : .never
+            )
+        )
+    }
 
+    @available(iOS 26.0, *)
+    @discardableResult
+    private func scheduleWithAlarmKit(
+        record: AlarmRecord,
+        schedule: AlarmKit.Alarm.Schedule
+    ) async throws -> AlarmRecord {
+        try requireAlarmKitAuthorization()
         var record = record
         let alarmID = alarmKitID(for: record) ?? UUID()
         record.platformMeta["alarmKitId"] = alarmID.uuidString
 
         // Replacing an alarm ID must first remove its prior system schedule.
-        if store.getRecord(for: record.id) != nil {
-            try? AlarmKit.AlarmManager.shared.cancel(id: alarmID)
+        if let stored = store.getRecord(for: record.id) {
+            cancelInAlarmKit(stored)
         }
+        store.upsertRecord(record)
+        try await addToAlarmKit(id: alarmID, record: record, schedule: schedule)
+        notificationService.cancelNotification(for: record.id)
+        return record
+    }
 
+    @available(iOS 26.0, *)
+    private func snoozeWithAlarmKit(record: AlarmRecord, fireDate: Date) async throws -> AlarmRecord {
+        guard AlarmTimeOfDay(record: record)?.repeats == true else {
+            return try await scheduleWithAlarmKit(record: record, schedule: .fixed(fireDate))
+        }
+        try requireAlarmKitAuthorization()
+        var record = record
+        let snoozeID = alarmKitID(for: record, key: "alarmKitSnoozeId") ?? UUID()
+        record.platformMeta["alarmKitSnoozeId"] = snoozeID.uuidString
+        store.upsertRecord(record)
+        try? AlarmKit.AlarmManager.shared.cancel(id: snoozeID)
+        try await addToAlarmKit(id: snoozeID, record: record, schedule: .fixed(fireDate))
+        return record
+    }
+
+    @available(iOS 26.0, *)
+    private func addToAlarmKit(
+        id alarmID: UUID,
+        record: AlarmRecord,
+        schedule: AlarmKit.Alarm.Schedule
+    ) async throws {
         let settings = record.platformMeta["notificationSettings"] as? [String: Any]
         let title = settings?["title"] as? String ?? "Alarm"
         let alert: AlarmKit.AlarmPresentation.Alert
@@ -471,7 +577,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             tintColor: .blue
         )
         let configuration = AlarmKit.AlarmManager.AlarmConfiguration<AlarmKitMetadata>.alarm(
-            schedule: .fixed(fireDate),
+            schedule: schedule,
             attributes: attributes,
             sound: alarmKitSound(from: settings)
         )
@@ -480,7 +586,34 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             id: alarmID,
             configuration: configuration
         )
-        return record
+
+        // The app may have deleted, canceled or replaced it in the meantime.
+        let stored = store.getRecord(for: record.id)
+        let isCurrent = stored.map { $0.status != "canceled" && alarmKitIDs(for: $0).contains(alarmID) }
+        if isCurrent != true {
+            try? AlarmKit.AlarmManager.shared.cancel(id: alarmID)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func requireAlarmKitAuthorization() throws {
+        guard AlarmKit.AlarmManager.shared.authorizationState == .authorized else {
+            throw AlarmKitSchedulingError.notAuthorized
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func cancelInAlarmKit(_ record: AlarmRecord) {
+        for alarmID in alarmKitIDs(for: record) {
+            try? AlarmKit.AlarmManager.shared.cancel(id: alarmID)
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func stopInAlarmKit(_ record: AlarmRecord) {
+        for alarmID in alertingAlarmKitIDs(for: record) {
+            try? AlarmKit.AlarmManager.shared.stop(id: alarmID)
+        }
     }
 
     @available(iOS 26.0, *)
@@ -512,6 +645,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
                 for alarm in alarms {
                     self.syncAlarmKitState(alarm)
                 }
+                self.markFinishedAlarms(in: alarms)
                 previousStates = Dictionary(uniqueKeysWithValues: alarms.map { ($0.id, $0.state) })
             }
         }
@@ -525,6 +659,13 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         case .alerting:
             guard record.status != "triggered" else { return }
             let now = currentTimeMillis()
+            if alarm.id == alarmKitID(for: record),
+               let timeOfDay = AlarmTimeOfDay(record: record),
+               record.status == "scheduled" || timeOfDay.repeats,
+               let fireDate = timeOfDay.latestFireDate(before: Date().addingTimeInterval(60)) {
+                record.scheduledTimeUtcMs = millis(from: fireDate)
+                record.scheduledTimeLocalIso = isoFromMillis(record.scheduledTimeUtcMs)
+            }
             let drift = now - record.scheduledTimeUtcMs
             record.status = "triggered"
             record.updatedAtMs = now
@@ -547,10 +688,23 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         }
     }
 
+    // The system can stop an alarm while the app isn't running.
     @available(iOS 26.0, *)
-    private func isAlerting(alarmID: UUID) -> Bool {
-        guard let alarms = try? AlarmKit.AlarmManager.shared.alarms else { return true }
-        return alarms.contains { $0.id == alarmID && $0.state == .alerting }
+    private func markFinishedAlarms(in alarms: [AlarmKit.Alarm]) {
+        let alertingIDs = Set(alarms.filter { $0.state == .alerting }.map(\.id))
+        for record in store.loadAll().values where record.status == "triggered" {
+            let alarmIDs = alarmKitIDs(for: record)
+            if alertingIDs.isDisjoint(with: alarmIDs), let alarmID = alarmIDs.first {
+                markAlarmKitStopped(alarmID: alarmID)
+            }
+        }
+    }
+
+    @available(iOS 26.0, *)
+    private func alertingAlarmKitIDs(for record: AlarmRecord) -> [UUID] {
+        let alarmIDs = alarmKitIDs(for: record)
+        guard let alarms = try? AlarmKit.AlarmManager.shared.alarms else { return alarmIDs }
+        return alarmIDs.filter { id in alarms.contains { $0.id == id && $0.state == .alerting } }
     }
 
     @available(iOS 26.0, *)
@@ -560,7 +714,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         }
         record.status = "stopped"
         record.updatedAtMs = currentTimeMillis()
-        store.upsertRecord(record)
+        store.upsertRecord(withNextOccurrence(record))
         store.clearLaunchAlarmId(record.id)
         emitEvent(AlarmEvent(type: "stopped", id: record.id, alarm: record))
     }
@@ -590,18 +744,30 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     }
 
     @available(iOS 26.0, *)
-    private func alarmKitID(for record: AlarmRecord) -> UUID? {
-        guard let value = record.platformMeta["alarmKitId"] as? String else { return nil }
+    private func alarmKitID(for record: AlarmRecord, key: String = "alarmKitId") -> UUID? {
+        guard let value = record.platformMeta[key] as? String else { return nil }
         return UUID(uuidString: value)
     }
 
     @available(iOS 26.0, *)
+    private func alarmKitIDs(for record: AlarmRecord) -> [UUID] {
+        ["alarmKitId", "alarmKitSnoozeId"].compactMap { alarmKitID(for: record, key: $0) }
+    }
+
+    @available(iOS 26.0, *)
     private func record(forAlarmKitID alarmID: UUID) -> AlarmRecord? {
-        store.loadAll().values.first { alarmKitID(for: $0) == alarmID }
+        store.loadAll().values.first { alarmKitIDs(for: $0).contains(alarmID) }
     }
 #endif
 
     // MARK: - Helpers
+
+    private var usesAlarmKit: Bool {
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *) { return true }
+#endif
+        return false
+    }
 
     private func emitEvent(_ event: AlarmEvent) {
         let payload = event.toMap()
@@ -612,6 +778,10 @@ final class PluginAlarmManager: NotificationServiceDelegate {
 
     private func currentTimeMillis() -> Int64 {
         Int64(Date().timeIntervalSince1970 * 1000)
+    }
+
+    private func millis(from date: Date) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     private func isoFromMillis(_ millis: Int64) -> String {

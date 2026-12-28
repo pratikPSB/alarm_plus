@@ -31,7 +31,12 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    func scheduleNotification(record: AlarmRecord, fireDate: Date, completion: @escaping (Error?) -> Void) {
+    func scheduleNotification(
+        record: AlarmRecord,
+        fireDate: Date,
+        timeOfDay: AlarmTimeOfDay? = nil,
+        completion: @escaping (Error?) -> Void
+    ) {
         let content = UNMutableNotificationContent()
         let ns = record.platformMeta["notificationSettings"] as? [String: Any]
         
@@ -66,11 +71,19 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         ]
 
         let finalize = { (attachment: UNNotificationAttachment?) in
-            if let attachment = attachment { content.attachments = [attachment] }
-            let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
-            let request = UNNotificationRequest(identifier: self.notificationId(for: record.id), content: content, trigger: trigger)
-            self.notificationCenter.add(request, withCompletionHandler: completion)
+            let fireComponents = timeOfDay?.dateComponents
+                ?? [Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)]
+            // iOS moves the image file, so only one request can use it.
+            if let attachment = attachment, fireComponents.count == 1 { content.attachments = [attachment] }
+            for components in fireComponents {
+                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: timeOfDay?.repeats ?? false)
+                let request = UNNotificationRequest(
+                    identifier: self.notificationId(for: record.id, weekday: components.weekday),
+                    content: content,
+                    trigger: trigger
+                )
+                self.notificationCenter.add(request, withCompletionHandler: completion)
+            }
         }
 
         if let bigPicture = ns?["bigPictureAsset"] as? String, let attachment = assetResolver?.resolveImageAsset(bigPicture) {
@@ -92,15 +105,19 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func cancelNotification(for id: String) {
-        notificationCenter.removePendingNotificationRequests(withIdentifiers: [notificationId(for: id)])
+        let weekdays: [Int?] = [nil] + Array(1...7)
+        notificationCenter.removePendingNotificationRequests(
+            withIdentifiers: weekdays.map { notificationId(for: id, weekday: $0) }
+        )
     }
 
     func removeAllDelivered() {
         notificationCenter.removeAllDeliveredNotifications()
     }
 
-    private func notificationId(for id: String) -> String {
-        return "alarm_plus_\(id)"
+    private func notificationId(for id: String, weekday: Int? = nil) -> String {
+        let suffix = weekday.map { "_weekday_\($0)" } ?? ""
+        return "alarm_plus_\(id)\(suffix)"
     }
 
     // MARK: - UNUserNotificationCenterDelegate

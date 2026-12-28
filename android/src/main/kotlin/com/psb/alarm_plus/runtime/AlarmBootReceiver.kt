@@ -13,10 +13,10 @@ class AlarmBootReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         executor.execute {
             try {
-                val repository = AlarmRepository.getInstance(context)
-                val alarms = repository.getAll()
-                val scheduler = AlarmScheduler(context)
-                scheduler.rescheduleAll(alarms)
+                AlarmScheduler(context).rescheduleAll(
+                    repository = AlarmRepository.getInstance(context),
+                    hasProcessRestarted = intent.action in RESTART_ACTIONS
+                )
                 AlarmLog.i("boot", "Rescheduled alarms after ${intent.action}")
             } catch (error: Throwable) {
                 AlarmLog.e("boot", "Failed to reschedule alarms", error)
@@ -27,6 +27,11 @@ class AlarmBootReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private val RESTART_ACTIONS = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+        )
         private val executor = Executors.newSingleThreadExecutor()
     }
 }

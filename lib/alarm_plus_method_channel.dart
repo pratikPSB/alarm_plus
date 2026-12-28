@@ -77,6 +77,26 @@ class MethodChannelAlarmPlus extends AlarmPlusPlatform {
   }
 
   @override
+  Future<void> scheduleAtTimeOfDay({
+    required String id,
+    required int hour,
+    required int minute,
+    Set<int> weekdays = const {},
+    Map<String, dynamic>? data,
+    AlarmNotificationSettings? notificationSettings,
+  }) {
+    return methodChannel.invokeMethod<void>('scheduleAtTimeOfDay', {
+      'id': id,
+      'hour': hour,
+      'minute': minute,
+      'weekdays': weekdays.toList()..sort(),
+      'data': data ?? <String, dynamic>{},
+      if (notificationSettings != null)
+        'notificationSettings': notificationSettings.toMap(),
+    });
+  }
+
+  @override
   Future<void> cancel(String id) {
     return methodChannel.invokeMethod<void>('cancel', {'id': id});
   }

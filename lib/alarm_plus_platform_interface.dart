@@ -65,6 +65,18 @@ abstract class AlarmPlusPlatform extends PlatformInterface {
     throw UnimplementedError('schedule() has not been implemented.');
   }
 
+  /// Schedules an alarm at a local time of day, once or on [weekdays].
+  Future<void> scheduleAtTimeOfDay({
+    required String id,
+    required int hour,
+    required int minute,
+    Set<int> weekdays = const {},
+    Map<String, dynamic>? data,
+    AlarmNotificationSettings? notificationSettings,
+  }) {
+    throw UnimplementedError('scheduleAtTimeOfDay() has not been implemented.');
+  }
+
   /// Pauses (cancels) an alarm, transitioning it to "scheduled" status.
   Future<void> cancel(String id) {
     throw UnimplementedError('cancel() has not been implemented.');

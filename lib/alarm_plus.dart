@@ -161,6 +161,29 @@ class AlarmPlus {
     );
   }
 
+  /// Schedules an alarm at a local time of day, such as 07:30.
+  ///
+  /// Rings once at the next [hour]:[minute], or every week on [weekdays]
+  /// ([DateTime.monday] to [DateTime.sunday]) until canceled. The local time
+  /// is kept when the time zone or daylight saving changes.
+  static Future<void> scheduleAtTimeOfDay({
+    required String id,
+    required int hour,
+    required int minute,
+    Set<int> weekdays = const {},
+    Map<String, dynamic>? data,
+    AlarmNotificationSettings? notificationSettings,
+  }) {
+    return AlarmPlusPlatform.instance.scheduleAtTimeOfDay(
+      id: id,
+      hour: hour,
+      minute: minute,
+      weekdays: weekdays,
+      data: data,
+      notificationSettings: notificationSettings,
+    );
+  }
+
   /// Pauses (snoozes) an alarm without deleting it.
   ///
   /// Moves alarm to "scheduled" status and reschedules for a later time.
