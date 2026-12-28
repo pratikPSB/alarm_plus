@@ -24,5 +24,15 @@ object AlarmJson {
             emptyMap()
         }
     }
+
+    fun withNotificationSettings(
+        platformMetaJson: String?,
+        meta: Map<String, Any?>
+    ): Map<String, Any?> {
+        val settings = toMap(platformMetaJson)[NOTIFICATION_SETTINGS_KEY] ?: return meta
+        return meta + (NOTIFICATION_SETTINGS_KEY to settings)
+    }
+
+    private const val NOTIFICATION_SETTINGS_KEY = "notificationSettings"
 }
 

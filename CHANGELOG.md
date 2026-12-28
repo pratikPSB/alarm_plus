@@ -1,3 +1,29 @@
+## 0.2.1
+
+- **Requires Flutter 3.44 / Dart 3.12 or newer.** The iOS Swift Package already needed it.
+
+### Android
+
+- Fixed a compile error (`Unresolved reference '_root_ide_package_'`) in 0.2.0.
+- Stop and Snooze work at once. Previously they waited until the notification images were downloaded, which could take long on a slow connection. The notification now appears first and gets its images later.
+- `stop()` marks the ringing alarm as `stopped` and sends the `stopped` event. Previously only the notification button did.
+- When a second alarm starts ringing, the first one becomes `stopped`. Previously it stayed `triggered`.
+- An alarm that is due at the moment another one is stopped or snoozed still rings.
+- Stopping an alarm that was scheduled again under the same id while it was ringing keeps the new schedule after a reboot.
+- A snoozed or retried alarm keeps its `AlarmNotificationSettings` (sound, title, volume, vibration, images). Previously they were lost when the alarm first rang, so it came back with the defaults.
+- An alarm whose sound failed to start is retried after a reboot too, and stopping it cancels the retry. The media player and wake lock are released while it waits.
+- Custom sounds and asset images load when the alarm rings in a process without a running Flutter engine.
+
+### iOS
+
+- iOS 26+: `snooze()` no longer sends a `stopped` event before `snoozed`, and `stop()` sends it once instead of twice.
+- A changed sound asset, or one with the same file name in another folder, no longer plays the old sound.
+- Notification categories registered by the host app are kept.
+
+### Both
+
+- `getLaunchAlarm()` no longer returns an alarm that was already stopped, snoozed or canceled.
+
 ## 0.2.0
 
 ### Breaking changes

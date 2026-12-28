@@ -4,16 +4,16 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'alarm_plus'
-  s.version          = '0.2.0'
+  s.version          = '0.2.1'
   s.summary          = 'Reliability-first cross-platform alarm plugin for Flutter.'
   s.description      = <<-DESC
 Reliability-first cross-platform alarm plugin for Flutter:
 Android exact alarms with foreground ringing service,
 iOS best-effort notification alarms.
                        DESC
-  s.homepage         = 'https://github.com/pratikbharad/gps_alarm/tree/main/alarm_plus'
+  s.homepage         = 'https://github.com/pratikPSB/alarm_plus'
   s.license          = { :file => '../LICENSE' }
-  s.author           = { 'alarm_plus' => 'maintainers@example.com' }
+  s.author           = 'pratikPSB'
   s.source           = { :path => '.' }
   s.source_files = 'alarm_plus/Sources/alarm_plus/**/*.swift'
   s.dependency 'Flutter'

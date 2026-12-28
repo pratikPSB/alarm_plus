@@ -1,10 +1,7 @@
 /// Represents a single step in a volume fade sequence.
 class VolumeFadeStep {
   /// Creates a [VolumeFadeStep].
-  const VolumeFadeStep({
-    required this.volume,
-    required this.at,
-  });
+  const VolumeFadeStep({required this.volume, required this.at});
 
   /// Creates a [VolumeFadeStep] from a map.
   factory VolumeFadeStep.fromMap(Map<String, dynamic> map) {
@@ -23,10 +20,7 @@ class VolumeFadeStep {
 
   /// Converts this [VolumeFadeStep] to a map.
   Map<String, dynamic> toMap() {
-    return {
-      'volume': volume,
-      'atMs': at.inMilliseconds,
-    };
+    return {'volume': volume, 'atMs': at.inMilliseconds};
   }
 }
 
@@ -50,9 +44,8 @@ class VolumeSettings {
       fadeSteps:
           (map['fadeSteps'] as List?)
               ?.map(
-                (e) => VolumeFadeStep.fromMap(
-                  Map<String, dynamic>.from(e as Map),
-                ),
+                (e) =>
+                    VolumeFadeStep.fromMap(Map<String, dynamic>.from(e as Map)),
               )
               .toList() ??
           const [],

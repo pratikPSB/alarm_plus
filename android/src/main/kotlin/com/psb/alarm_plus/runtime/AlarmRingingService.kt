@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -23,6 +26,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.edit
 import coil.ImageLoader
+import coil.request.ErrorResult
 import coil.request.ImageRequest
 import kotlinx.coroutines.runBlocking
 import com.psb.alarm_plus.R
@@ -34,6 +38,7 @@ import com.psb.alarm_plus.core.AlarmScheduler
 import com.psb.alarm_plus.data.AlarmRepository
 import com.psb.alarm_plus.core.AlarmJson
 import com.psb.alarm_plus.data.AlarmEntity
+import io.flutter.FlutterInjector
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -42,8 +47,10 @@ class AlarmRingingService : Service() {
     private lateinit var scheduler: AlarmScheduler
     private lateinit var notificationManager: NotificationManager
     private lateinit var audioManager: AudioManager
+    private val flutterLoader = FlutterInjector.instance().flutterLoader()
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val imageExecutor: ExecutorService = Executors.newCachedThreadPool()
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -61,6 +68,7 @@ class AlarmRingingService : Service() {
         notificationManager =
             getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        flutterLoader.startInitialization(applicationContext)
         ensureNotificationChannel()
     }
 
@@ -73,14 +81,15 @@ class AlarmRingingService : Service() {
         executor.execute {
             try {
                 when (action) {
-                    AlarmConstants.ACTION_TRIGGER -> onTrigger(intent)
-                    AlarmConstants.ACTION_STOP -> onStopAction(alarmId)
+                    AlarmConstants.ACTION_TRIGGER -> onTrigger(intent, startId)
+                    AlarmConstants.ACTION_STOP -> onStopAction(alarmId, startId)
                     AlarmConstants.ACTION_SNOOZE -> onSnoozeAction(
                         alarmId = alarmId,
                         minutes = intent.getIntExtra(
                             AlarmConstants.EXTRA_SNOOZE_MINUTES,
                             AlarmConstants.DEFAULT_SNOOZE_MINUTES
-                        )
+                        ),
+                        startId = startId
                     )
 
                     else -> AlarmLog.w("service", "Unknown action=$action")
@@ -97,7 +106,7 @@ class AlarmRingingService : Service() {
         return START_STICKY
     }
 
-    private fun onTrigger(intent: Intent) {
+    private fun onTrigger(intent: Intent, startId: Int) {
         val alarmId = intent.getStringExtra(AlarmConstants.EXTRA_ALARM_ID) ?: return
         val alarm = repository.getById(alarmId)
         if (alarm == null) {
@@ -108,7 +117,7 @@ class AlarmRingingService : Service() {
                 message = "Alarm record missing at trigger time"
             )
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return
         }
 
@@ -119,20 +128,26 @@ class AlarmRingingService : Service() {
             alarm.retryCount
         )
 
+        val replacedAlarmId = activeAlarmId?.takeIf { it != alarm.id && mediaPlayer != null }
+        replacedAlarmId?.let(::markStopped)
+
         repository.markTriggered(
             id = alarm.id,
             actualTriggeredAtMs = now,
             driftMs = driftMs,
             retryCount = retryCount,
             nextRetryAtMs = null,
-            platformMeta = mapOf("source" to "receiver")
+            platformMeta = AlarmJson.withNotificationSettings(
+                alarm.platformMetaJson,
+                mapOf("source" to "receiver")
+            )
         )
         setLaunchAlarmId(alarm.id)
 
         try {
-            activeAlarmId = alarm.id
-            startAlarmAudio(alarm)
             ensureForeground(alarm.id, alarm)
+            startAlarmAudio(alarm)
+            activeAlarmId = alarm.id
             val updated = repository.getById(alarm.id) ?: alarm
             AlarmEventDispatcher.emit(
                 event(
@@ -143,38 +158,48 @@ class AlarmRingingService : Service() {
                 )
             )
             AlarmLog.i("trigger", "Triggered id=${alarm.id} driftMs=$driftMs")
+            showImagesWhenLoaded(alarm)
         } catch (error: Throwable) {
             AlarmLog.e("trigger", "Audio start failed id=${alarm.id}", error)
+            stopPlayback()
+            activeAlarmId = alarm.id
             scheduleRetry(alarm.id, retryCount, error)
         }
     }
 
-    private fun onStopAction(alarmId: String?) {
-        val id = alarmId ?: activeAlarmId
-        if (id != null) {
-            repository.markStopped(id)
-            repository.getById(id)?.let {
-                AlarmEventDispatcher.emit(
-                    event(
-                        type = AlarmConstants.EVENT_TYPE_STOPPED,
-                        id = id,
-                        alarm = repository.toPlatformMap(it)
-                    )
-                )
-            }
-            AlarmLog.i("service", "Stopped id=$id")
-        }
+    private fun onStopAction(alarmId: String?, startId: Int) {
+        (alarmId ?: activeAlarmId)?.let(::markStopped)
         stopPlayback()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(startId)
     }
 
-    private fun onSnoozeAction(alarmId: String?, minutes: Int) {
+    private fun markStopped(id: String) {
+        val alarm = repository.getById(id)
+        if (alarm?.nextRetryAtMs != null) scheduler.cancel(id)
+        // The app may have scheduled or canceled the same id again while it was ringing.
+        val hasRung = alarm?.status == AlarmConstants.STATUS_TRIGGERED ||
+            alarm?.status == AlarmConstants.STATUS_ERROR
+        if (hasRung) repository.markStopped(id)
+        clearLaunchAlarmId(id)
+        repository.getById(id)?.let {
+            AlarmEventDispatcher.emit(
+                event(
+                    type = AlarmConstants.EVENT_TYPE_STOPPED,
+                    id = id,
+                    alarm = repository.toPlatformMap(it)
+                )
+            )
+        }
+        AlarmLog.i("service", "Stopped id=$id")
+    }
+
+    private fun onSnoozeAction(alarmId: String?, minutes: Int, startId: Int) {
         val id = alarmId ?: activeAlarmId
         if (id == null) {
             stopPlayback()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return
         }
         val existing = repository.getById(id)
@@ -186,7 +211,7 @@ class AlarmRingingService : Service() {
             )
             stopPlayback()
             stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            stopSelf(startId)
             return
         }
         val nextTimeMs = System.currentTimeMillis() + minutes.coerceAtLeast(1) * 60_000L
@@ -198,13 +223,17 @@ class AlarmRingingService : Service() {
             status = AlarmConstants.STATUS_SNOOZED,
             retryCount = 0,
             nextRetryAtMs = null,
-            platformMeta = mapOf(
-                "snoozeMinutes" to minutes,
-                "source" to "notification_action"
+            platformMeta = AlarmJson.withNotificationSettings(
+                existing.platformMetaJson,
+                mapOf(
+                    "snoozeMinutes" to minutes,
+                    "source" to "notification_action"
+                )
             )
         )
         scheduler.schedule(newRecord)
         repository.markSnoozed(id, retryCount = 0)
+        clearLaunchAlarmId(id)
         val updated = repository.getById(id) ?: newRecord
         AlarmEventDispatcher.emit(
             event(
@@ -217,7 +246,7 @@ class AlarmRingingService : Service() {
         AlarmLog.i("service", "Snoozed id=$id minutes=$minutes")
         stopPlayback()
         stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        stopSelf(startId)
     }
 
     private fun scheduleRetry(alarmId: String, currentRetryCount: Int, cause: Throwable) {
@@ -251,9 +280,12 @@ class AlarmRingingService : Service() {
             status = AlarmConstants.STATUS_SCHEDULED,
             retryCount = nextRetryCount,
             nextRetryAtMs = nextAtMs,
-            platformMeta = mapOf(
-                "retryReason" to (cause.message ?: "trigger_failure"),
-                "retryCount" to nextRetryCount
+            platformMeta = AlarmJson.withNotificationSettings(
+                existing.platformMetaJson,
+                mapOf(
+                    "retryReason" to (cause.message ?: "trigger_failure"),
+                    "retryCount" to nextRetryCount
+                )
             )
         )
         scheduler.schedule(retryRecord)
@@ -270,10 +302,7 @@ class AlarmRingingService : Service() {
         stopPlayback()
         acquireWakeLock()
 
-        val platformMeta = AlarmJson.toMap(alarm.platformMetaJson)
-
-        @Suppress("UNCHECKED_CAST")
-        val settings = platformMeta["notificationSettings"] as? Map<String, Any?>
+        val settings = notificationSettings(alarm)
         val soundAsset = settings?.get("soundAsset") as? String
         
         @Suppress("UNCHECKED_CAST")
@@ -285,7 +314,9 @@ class AlarmRingingService : Service() {
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
 
-        val player = MediaPlayer().apply {
+        val player = MediaPlayer()
+        mediaPlayer = player
+        player.apply {
             setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_ALARM)
@@ -297,15 +328,10 @@ class AlarmRingingService : Service() {
             var sourceSet = false
             if (!soundAsset.isNullOrEmpty()) {
                 try {
-                    val flutterLoader = io.flutter.FlutterInjector.instance().flutterLoader()
-                    if (!flutterLoader.initialized()) {
-                        flutterLoader.startInitialization(applicationContext)
-                        flutterLoader.ensureInitializationComplete(applicationContext, null)
-                      }
                     val assetKey = flutterLoader.getLookupKeyForAsset(soundAsset)
-                    val fd = applicationContext.assets.openFd(assetKey)
-                    setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
-                    fd.close()
+                    applicationContext.assets.openFd(assetKey).use { fd ->
+                        setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
+                    }
                     sourceSet = true
                 } catch (e: Exception) {
                     AlarmLog.e("service", "Failed to load custom sound, falling back to default", e)
@@ -318,7 +344,6 @@ class AlarmRingingService : Service() {
 
             prepare()
         }
-        mediaPlayer = player
 
         applyVolumeSettings(volumeSettings)
         applyVibrationSettings(vibrationSettings)
@@ -502,18 +527,78 @@ class AlarmRingingService : Service() {
         )
     }
 
+    private fun showImagesWhenLoaded(alarm: AlarmEntity) {
+        val settings = notificationSettings(alarm) ?: return
+        val largeIconSource = imageSource(settings, "largeIcon")
+        val bigPictureSource = imageSource(settings, "bigPicture")
+        if (largeIconSource == null && bigPictureSource == null) return
+
+        imageExecutor.execute {
+            try {
+                val largeIcon = largeIconSource?.let(::loadImage)
+                val bigPicture = if (bigPictureSource == largeIconSource) {
+                    largeIcon
+                } else {
+                    bigPictureSource?.let(::loadImage)
+                }
+                if (largeIcon == null && bigPicture == null) return@execute
+                executor.execute { showImages(alarm, largeIcon, bigPicture) }
+            } catch (e: Exception) {
+                AlarmLog.e("service", "Failed to show notification images", e)
+            }
+        }
+    }
+
+    private fun showImages(alarm: AlarmEntity, largeIcon: Bitmap?, bigPicture: Bitmap?) {
+        if (activeAlarmId != alarm.id) return
+        try {
+            notificationManager.notify(
+                AlarmConstants.RINGING_NOTIFICATION_ID,
+                buildRingingNotification(alarm.id, alarm, largeIcon, bigPicture)
+            )
+        } catch (e: Exception) {
+            AlarmLog.e("service", "Failed to show notification images", e)
+        }
+    }
+
+    private fun imageSource(settings: Map<String, Any?>, name: String): ImageSource? {
+        val asset = settings["${name}Asset"] as? String
+        if (!asset.isNullOrEmpty()) return ImageSource.Asset(asset)
+        val url = settings["${name}Url"] as? String
+        return if (url.isNullOrEmpty()) null else ImageSource.Url(url)
+    }
+
+    private fun loadImage(source: ImageSource): Bitmap? = try {
+        when (source) {
+            is ImageSource.Asset ->
+                applicationContext.assets
+                    .open(flutterLoader.getLookupKeyForAsset(source.path))
+                    .use(BitmapFactory::decodeStream)
+
+            is ImageSource.Url -> {
+                val request = ImageRequest.Builder(applicationContext).data(source.url).build()
+                val imageLoader = ImageLoader.Builder(applicationContext).build()
+                val result = runBlocking { imageLoader.execute(request) }
+                if (result is ErrorResult) throw result.throwable
+                (result.drawable as? BitmapDrawable)?.bitmap
+            }
+        }
+    } catch (e: Throwable) {
+        AlarmLog.e("service", "Failed to load notification image $source", e)
+        null
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun notificationSettings(alarm: AlarmEntity): Map<String, Any?>? =
+        AlarmJson.toMap(alarm.platformMetaJson)["notificationSettings"] as? Map<String, Any?>
+
     private fun buildRingingNotification(
         alarmId: String?,
-        alarm: AlarmEntity?
+        alarm: AlarmEntity?,
+        largeIcon: Bitmap? = null,
+        bigPicture: Bitmap? = null
     ): Notification {
-        val platformMeta = if (alarm != null) {
-            AlarmJson.toMap(alarm.platformMetaJson)
-        } else {
-            emptyMap()
-        }
-
-        @Suppress("UNCHECKED_CAST")
-        val settings = platformMeta["notificationSettings"] as? Map<String, Any?>
+        val settings = alarm?.let(::notificationSettings)
         val title =
             settings?.get("title") as? String ?: getString(R.string.alarm_plus_notification_title)
         val body =
@@ -608,77 +693,11 @@ class AlarmRingingService : Service() {
                 snoozePendingIntent
             )
 
-        // Load large icon or big picture
-        val largeIconAsset = settings?.get("largeIconAsset") as? String
-        val bigPictureAsset = settings?.get("bigPictureAsset") as? String
-        val largeIconUrl = settings?.get("largeIconUrl") as? String
-        val bigPictureUrl = settings?.get("bigPictureUrl") as? String
-
-        val imageLoader = ImageLoader.Builder(applicationContext).build()
-
-        if (!largeIconAsset.isNullOrEmpty() || !largeIconUrl.isNullOrEmpty()) {
-            if (!largeIconAsset.isNullOrEmpty()) {
-                val flutterLoader = io.flutter.FlutterInjector.instance().flutterLoader()
-                if (!flutterLoader.initialized()) {
-                    flutterLoader.startInitialization(applicationContext)
-                    flutterLoader.ensureInitializationComplete(applicationContext, null)
-                }
-
-                try {
-                    val assetKey = flutterLoader.getLookupKeyForAsset(largeIconAsset)
-                    val inputStream = applicationContext.assets.open(assetKey)
-                    val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                    builder.setLargeIcon(bitmap)
-                } catch (e: Exception) {
-                    AlarmLog.e("service", "Failed to load large icon from asset", e)
-                }
-            } else if (!largeIconUrl.isNullOrEmpty()) {
-                try {
-                    val request = ImageRequest.Builder(applicationContext)
-                        .data(largeIconUrl)
-                        .build()
-                    val result = runBlocking { imageLoader.execute(request) }
-                    val drawable = result.drawable
-                    if (drawable is android.graphics.drawable.BitmapDrawable) {
-                        builder.setLargeIcon(drawable.bitmap)
-                    }
-                } catch (e: Exception) {
-                    AlarmLog.e("service", "Failed to load large icon from URL", e)
-                }
-            }
+        largeIcon?.let(builder::setLargeIcon)
+        bigPicture?.let {
+            builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(it))
         }
-
-        if (!bigPictureAsset.isNullOrEmpty() || !bigPictureUrl.isNullOrEmpty()) {
-            if (!bigPictureAsset.isNullOrEmpty()) {
-                val flutterLoader = io.flutter.FlutterInjector.instance().flutterLoader()
-                if (!flutterLoader.initialized()) {
-                    flutterLoader.startInitialization(applicationContext)
-                    flutterLoader.ensureInitializationComplete(applicationContext, null)
-                }
-
-                try {
-                    val assetKey = flutterLoader.getLookupKeyForAsset(bigPictureAsset)
-                    val inputStream = applicationContext.assets.open(assetKey)
-                    val bitmap = android.graphics.BitmapFactory.decodeStream(inputStream)
-                    builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(bitmap))
-                } catch (e: Exception) {
-                    AlarmLog.e("service", "Failed to load big picture from asset", e)
-                }
-            } else if (!bigPictureUrl.isNullOrEmpty()) {
-                try {
-                    val request = ImageRequest.Builder(applicationContext)
-                        .data(bigPictureUrl)
-                        .build()
-                    val result = runBlocking { imageLoader.execute(request) }
-                    val drawable = result.drawable
-                    if (drawable is android.graphics.drawable.BitmapDrawable) {
-                        builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(drawable.bitmap))
-                    }
-                } catch (e: Exception) {
-                    AlarmLog.e("service", "Failed to load big picture from URL", e)
-                }
-            }
-        }
+        builder.setOnlyAlertOnce(largeIcon != null || bigPicture != null)
 
         return builder.build()
     }
@@ -706,6 +725,15 @@ class AlarmRingingService : Service() {
         prefs.edit {
             putString(AlarmConstants.PREF_LAST_LAUNCH_ALARM_ID, id)
                 .putBoolean(AlarmConstants.PREF_LAUNCH_CONSUMED, false)
+        }
+    }
+
+    private fun clearLaunchAlarmId(id: String) {
+        val prefs = getSharedPreferences(AlarmConstants.PREFS_NAME, MODE_PRIVATE)
+        if (prefs.getString(AlarmConstants.PREF_LAST_LAUNCH_ALARM_ID, null) != id) return
+        prefs.edit {
+            remove(AlarmConstants.PREF_LAST_LAUNCH_ALARM_ID)
+                .putBoolean(AlarmConstants.PREF_LAUNCH_CONSUMED, true)
         }
     }
 
@@ -743,8 +771,14 @@ class AlarmRingingService : Service() {
     override fun onDestroy() {
         stopPlayback()
         executor.shutdownNow()
+        imageExecutor.shutdownNow()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    private sealed interface ImageSource {
+        data class Asset(val path: String) : ImageSource
+        data class Url(val url: String) : ImageSource
+    }
 }

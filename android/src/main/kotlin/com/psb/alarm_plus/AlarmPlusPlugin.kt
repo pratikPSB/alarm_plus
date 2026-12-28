@@ -50,12 +50,12 @@ class AlarmPlusPlugin :
 
     override fun onAttachedToEngine(flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
         appContext = flutterPluginBinding.applicationContext
-        repository = _root_ide_package_.com.psb.alarm_plus.data.AlarmRepository.getInstance(appContext)
+        repository = AlarmRepository.getInstance(appContext)
         scheduler = AlarmScheduler(appContext)
         permissionManager = AlarmPermissionManager(appContext)
-        channel = MethodChannel(flutterPluginBinding.binaryMessenger, _root_ide_package_.com.psb.alarm_plus.core.AlarmConstants.METHOD_CHANNEL)
+        channel = MethodChannel(flutterPluginBinding.binaryMessenger, AlarmConstants.METHOD_CHANNEL)
         eventChannel =
-            EventChannel(flutterPluginBinding.binaryMessenger, _root_ide_package_.com.psb.alarm_plus.core.AlarmConstants.EVENT_CHANNEL)
+            EventChannel(flutterPluginBinding.binaryMessenger, AlarmConstants.EVENT_CHANNEL)
         channel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
     }
@@ -225,7 +225,9 @@ class AlarmPlusPlugin :
         val intentId = activityIntent?.getStringExtra(AlarmConstants.EXTRA_ALARM_ID)
         if (!intentId.isNullOrBlank()) {
             activityIntent.removeExtra(AlarmConstants.EXTRA_ALARM_ID)
-            repository.getById(intentId)?.let { return repository.toPlatformMap(it) }
+            repository.getById(intentId)
+                ?.takeUnless { it.status in DISMISSED_STATUSES }
+                ?.let { return repository.toPlatformMap(it) }
         }
 
         val prefs = appContext.getSharedPreferences(AlarmConstants.PREFS_NAME, Context.MODE_PRIVATE)
@@ -235,7 +237,9 @@ class AlarmPlusPlugin :
             return null
         }
         prefs.edit { putBoolean(AlarmConstants.PREF_LAUNCH_CONSUMED, true) }
-        return repository.getById(id)?.let { repository.toPlatformMap(it) }
+        return repository.getById(id)
+            ?.takeUnless { it.status in DISMISSED_STATUSES }
+            ?.let { repository.toPlatformMap(it) }
     }
 
     private fun runAsync(result: Result, block: () -> Any?) {
@@ -380,6 +384,14 @@ class AlarmPlusPlugin :
         val value = argument<Number>(key)?.toInt()
             ?: throw AlarmException(AlarmConstants.ERROR_SCHEDULE_FAILED, "Missing `$key`")
         return value
+    }
+
+    private companion object {
+        val DISMISSED_STATUSES = setOf(
+            AlarmConstants.STATUS_STOPPED,
+            AlarmConstants.STATUS_SNOOZED,
+            AlarmConstants.STATUS_CANCELED
+        )
     }
 }
 

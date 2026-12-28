@@ -62,9 +62,7 @@ Future<void> alarmPlusCallbackDispatcher() async {
         .map<Map<dynamic, dynamic>>(
           (dynamic event) => event as Map<dynamic, dynamic>,
         )
-        .map<Map<String, dynamic>>(
-          Map<String, dynamic>.from,
-        )
+        .map<Map<String, dynamic>>(Map<String, dynamic>.from)
         .listen((event) {
           callback?.call(NotificationResponse.fromMap(event));
         });

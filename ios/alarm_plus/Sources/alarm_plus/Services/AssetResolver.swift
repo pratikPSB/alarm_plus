@@ -4,6 +4,7 @@ import Flutter
 
 class AssetResolver {
     private weak var registrar: FlutterPluginRegistrar?
+    private let soundLock = NSLock()
 
     init(registrar: FlutterPluginRegistrar?) {
         self.registrar = registrar
@@ -11,21 +12,27 @@ class AssetResolver {
 
     func resolveSoundAsset(_ assetPath: String?) -> String? {
         guard let assetPath = assetPath, !assetPath.isEmpty else { return nil }
-        let fileName = URL(fileURLWithPath: assetPath).lastPathComponent
+        let fileName = assetPath.replacingOccurrences(of: "/", with: "_")
         let fileManager = FileManager.default
         guard let libraryUrl = fileManager.urls(for: .libraryDirectory, in: .userDomainMask).first else { return nil }
         let soundsUrl = libraryUrl.appendingPathComponent("Sounds")
         let destinationUrl = soundsUrl.appendingPathComponent(fileName)
 
-        if !fileManager.fileExists(atPath: destinationUrl.path) {
-            guard let key = registrar?.lookupKey(forAsset: assetPath),
-                  let sourcePath = Bundle.main.path(forResource: key, ofType: nil) else { return nil }
-            do {
-                try fileManager.createDirectory(at: soundsUrl, withIntermediateDirectories: true, attributes: nil)
-                try fileManager.copyItem(at: URL(fileURLWithPath: sourcePath), to: destinationUrl)
-            } catch {
-                return nil
+        guard let key = registrar?.lookupKey(forAsset: assetPath),
+              let sourcePath = Bundle.main.path(forResource: key, ofType: nil) else { return nil }
+        soundLock.lock()
+        defer { soundLock.unlock() }
+        if fileManager.contentsEqual(atPath: sourcePath, andPath: destinationUrl.path) {
+            return fileName
+        }
+        do {
+            try fileManager.createDirectory(at: soundsUrl, withIntermediateDirectories: true, attributes: nil)
+            if fileManager.fileExists(atPath: destinationUrl.path) {
+                try fileManager.removeItem(at: destinationUrl)
             }
+            try fileManager.copyItem(at: URL(fileURLWithPath: sourcePath), to: destinationUrl)
+        } catch {
+            return nil
         }
         return fileName
     }

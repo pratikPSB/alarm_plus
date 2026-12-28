@@ -47,7 +47,7 @@ Add dependency:
 
 ```yaml
 dependencies:
-  alarm_plus: ^0.1.0
+  alarm_plus: ^0.2.1
 ```
 
 ### Android setup

@@ -465,22 +465,15 @@ class _MyAppState extends State<MyApp> {
                       'Alarms (${_alarms.length})',
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
-                    Expanded(
-                      child: ListView(
-                        shrinkWrap: true,
-                        children: <Widget>[
-                          for (final AlarmModel alarm in _alarms)
-                            ListTile(
-                              dense: true,
-                              title: Text('${alarm.id} [${alarm.status}]'),
-                              subtitle: Text(
-                                '${DateTime.fromMillisecondsSinceEpoch(alarm.scheduledTimeUtcMs, isUtc: true).toLocal()}'
-                                ' retry=${alarm.retryCount} drift=${alarm.lastDriftMs ?? '-'}',
-                              ),
-                            ),
-                        ],
+                    for (final AlarmModel alarm in _alarms)
+                      ListTile(
+                        dense: true,
+                        title: Text('${alarm.id} [${alarm.status}]'),
+                        subtitle: Text(
+                          '${DateTime.fromMillisecondsSinceEpoch(alarm.scheduledTimeUtcMs, isUtc: true).toLocal()}'
+                          ' retry=${alarm.retryCount} drift=${alarm.lastDriftMs ?? '-'}',
+                        ),
                       ),
-                    ),
                     Text(
                       'Events',
                       style: Theme.of(context).textTheme.titleMedium,

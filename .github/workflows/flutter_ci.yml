@@ -23,7 +23,7 @@ jobs:
         run: flutter pub get
 
       - name: Format check
-        run: dart format . --output=none
+        run: dart format . --output=none --set-exit-if-changed
 
       - name: Analyze (fail on deprecated usage)
         run: flutter analyze --fatal-infos

@@ -17,7 +17,6 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         super.init()
         self.previousDelegate = notificationCenter.delegate
         notificationCenter.delegate = self
-        configureActions()
     }
 
     func requestPermissions(completion: @escaping (PermissionStatus) -> Void) {
@@ -55,7 +54,7 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         let category = UNNotificationCategory(identifier: categoryId, actions: [stopAction, snoozeAction], intentIdentifiers: [], options: [.customDismissAction])
         
         notificationCenter.getNotificationCategories { categories in
-            var newCategories = categories
+            var newCategories = categories.filter { $0.identifier != categoryId }
             newCategories.insert(category)
             self.notificationCenter.setNotificationCategories(newCategories)
         }
@@ -102,13 +101,6 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
 
     private func notificationId(for id: String) -> String {
         return "alarm_plus_\(id)"
-    }
-
-    private func configureActions() {
-        let stopAction = UNNotificationAction(identifier: AlarmConstants.actionStopId, title: "Stop", options: [.foreground])
-        let snoozeAction = UNNotificationAction(identifier: AlarmConstants.actionSnoozeId, title: "Snooze", options: [.foreground])
-        let category = UNNotificationCategory(identifier: AlarmConstants.notificationCategoryId, actions: [stopAction, snoozeAction], intentIdentifiers: [], options: [.customDismissAction])
-        notificationCenter.setNotificationCategories([category])
     }
 
     // MARK: - UNUserNotificationCenterDelegate

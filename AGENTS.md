@@ -99,7 +99,7 @@ below that the notification + `AVAudioPlayer` path runs.
 **Notification Actions**: 
 - `alarm_plus_stop`: Stops current alarm, emits "stopped" event
 - `alarm_plus_snooze`: Adds default 10 minutes to scheduled time, reschedules, emits "snoozed" event
-- Category: `alarm_plus_category` with both actions
+- Category: `alarm_plus_category_<alarm id>` with both actions
 
 **Permission Model** (note: iOS fields are mostly dummy in PermissionStatus):
 - `notificationsGranted`: Derived from UNNotificationSettings.authorizationStatus
@@ -311,12 +311,12 @@ if (!status.notificationsGranted) {
 ### External Dependencies
 
 **Dart/Flutter**:
-- SDK constraints (from `pubspec.yaml`): `sdk: ^3.8.0`, `flutter: '>=3.3.0'` — use these when running `dart`/`flutter` tooling and CI
+- SDK constraints (from `pubspec.yaml`): `sdk: ^3.12.0`, `flutter: '>=3.44.0'` — use these when running `dart`/`flutter` tooling and CI
 - `plugin_platform_interface`: ^2.1.8 (plugin contract)  
 - `flutter_lints`: ^6.0.0 (analysis)
 
 **Dev / analysis tools**:
-- `very_good_analysis`: ^10.2.0 (present in `dev_dependencies` in `pubspec.yaml`) — some CI/dev flows in this repo use the Very Good CLI/analysis config in addition to `flutter_lints`
+- `very_good_analysis`: ^11.1.0 (present in `dev_dependencies` in `pubspec.yaml`) — some CI/dev flows in this repo use the Very Good CLI/analysis config in addition to `flutter_lints`
 
 **Android** (Kotlin):
 - `androidx.room:room-runtime` + `room-compiler`: 2.7.2 (persistence via KSP)
@@ -343,7 +343,7 @@ if (!status.notificationsGranted) {
 - **Exact Alarm Guarantee**: `setExactAndAllowWhileIdle()` works even in Doze mode (API 31+)
 - **Wake Lock**: RingingService holds CPU wake lock during playback
 - **Boot Reschedule**: AlarmBootReceiver reschedules all DB alarms after reboot
-- **Reboot Flags**: DB stores alarm state; rescheduler queries for `status = "scheduled"` records
+- **Reboot Flags**: DB stores alarm state; rescheduler picks alarms where `isAwaitingTrigger()` is true (scheduled, snoozed, or an error with a pending retry)
 - **Drift Tracking**: `lastDriftMs` calculated as (actual trigger time - scheduled time)
 
 ### iOS Reliability Limitations
@@ -380,16 +380,28 @@ Dart app should listen to `AlarmPlus.events` and handle error types.
 
 ## Known Issues
 
-1. [ ] Commit the uncommitted fixes: iOS results and events are now delivered on the main thread; Android `requestPermissions()` now waits for the user to return from each Settings screen.
+1. [x] Commit the uncommitted fixes: iOS results and events are now delivered on the main thread; Android `requestPermissions()` now waits for the user to return from each Settings screen.
 2. [ ] No permission-change event when the user changes a permission in Settings (iOS `authorizationUpdates` is not observed).
 3. [ ] Android asks for notification permission through the Settings screen instead of the system dialog.
-4. [ ] iOS 26+: a `stopped` event is sent before `snoozed`.
+4. [x] iOS 26+: a `stopped` event is sent before `snoozed`.
 5. [ ] iOS 26+: there is no fallback when AlarmKit is denied. The notification-response callbacks are not called, and only `title` and `soundAsset` are applied.
 6. [ ] iOS: alarm permission is reported in `notificationsGranted` and `platformMeta['alarmKitAuthorization']`, while `exactAlarmsGranted` is always `false`.
-7. [ ] Example app: `Expanded` inside a `ListView` causes a layout error (`example/lib/main.dart:468`).
-8. [ ] README install line still says `^0.1.0`, and the podspec `homepage` and `author` are wrong.
-9. [ ] Some files in `lib/` are not formatted, and the CI format step can never fail.
-10. [ ] Raise the minimum Flutter version to 3.44, which the Swift package requires.
+7. [x] Example app: `Expanded` inside a `ListView` causes a layout error (`example/lib/main.dart:468`).
+8. [x] README install line still says `^0.1.0`, and the podspec `homepage` and `author` are wrong.
+9. [x] Some files in `lib/` are not formatted, and the CI format step can never fail.
+10. [x] Raise the minimum Flutter version to 3.44, which the Swift package requires.
+11. [x] Android: Stop and Snooze wait behind the notification image download, because both run on the ringing service's single-thread executor.
+12. [x] Android: a pending audio retry is lost on reboot, because `rescheduleAll` skips alarms with status `error`.
+13. [x] Android: when audio fails to start, the `MediaPlayer` isn't released and the wake lock is held until the retry.
+14. [ ] Android: `AlarmEventDispatcher` keeps one process-wide sink, so a background engine that listens to `events` takes it from the UI.
+15. [x] Android: when a second alarm starts ringing, the first one keeps status `triggered`.
+16. [ ] iOS 15-25: `startRinging` can run twice (audio timer and `willPresent`), and the first vibration and volume timers then can't be stopped.
+17. [ ] iOS 15-25: an alarm that rings in the background through the audio timer is never marked `triggered`.
+18. [ ] iOS: `AlarmStore` is read and rewritten from several threads without synchronization.
+19. [x] iOS: sounds are cached by file name only, so a changed or same-named asset can play the old sound.
+20. [x] iOS: `configureActions` replaces notification categories registered by the host app.
+21. [ ] Android: a custom sound that can't be played fails on every retry, and the alarm stays silent. It should fall back to the default alarm sound.
+22. [ ] iOS 15-25: two alarms scheduled at the same moment can lose one's Stop and Snooze buttons, because `scheduleNotification` reads and writes the notification categories without waiting for the other.
 
 ## File Structure Reference
 

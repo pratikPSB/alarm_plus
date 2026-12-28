@@ -45,6 +45,11 @@ class AlarmStore {
         defaults.set(id, forKey: AlarmConstants.defaultsLaunchAlarmIdKey)
     }
 
+    func clearLaunchAlarmId(_ id: String) {
+        guard defaults.string(forKey: AlarmConstants.defaultsLaunchAlarmIdKey) == id else { return }
+        defaults.removeObject(forKey: AlarmConstants.defaultsLaunchAlarmIdKey)
+    }
+
     func getLaunchAlarmId() -> String? {
         let id = defaults.string(forKey: AlarmConstants.defaultsLaunchAlarmIdKey)
         defaults.removeObject(forKey: AlarmConstants.defaultsLaunchAlarmIdKey)

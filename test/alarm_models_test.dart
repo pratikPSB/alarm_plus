@@ -112,9 +112,7 @@ void main() {
         volume: 0.5,
         fadeDuration: Duration(seconds: 10),
         volumeEnforced: true,
-        fadeSteps: [
-          VolumeFadeStep(volume: 0.1, at: Duration.zero),
-        ],
+        fadeSteps: [VolumeFadeStep(volume: 0.1, at: Duration.zero)],
       ),
       vibrationSettings: VibrationSettings(
         preset: VibrationPreset.strong,

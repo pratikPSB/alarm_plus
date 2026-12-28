@@ -121,21 +121,25 @@ final class PluginAlarmManager: NotificationServiceDelegate {
 
     func stop(result: @escaping FlutterResult) {
         var allRecords = store.loadAll()
+        let ringingRecords = allRecords.values.filter { $0.status == "triggered" }
 
-        for (id, var record) in allRecords where record.status == "triggered" {
-#if canImport(AlarmKit)
-            if #available(iOS 26.0, *), let alarmID = alarmKitID(for: record) {
-                try? AlarmKit.AlarmManager.shared.stop(id: alarmID)
-            }
-#endif
-
+        for var record in ringingRecords {
+            let id = record.id
             record.status = "stopped"
             record.updatedAtMs = currentTimeMillis()
             allRecords[id] = record
+            store.clearLaunchAlarmId(id)
             emitEvent(AlarmEvent(type: "stopped", id: id, alarm: record))
         }
 
         store.saveAll(allRecords)
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            for alarmID in ringingRecords.compactMap(alarmKitID(for:)) {
+                try? AlarmKit.AlarmManager.shared.stop(id: alarmID)
+            }
+        }
+#endif
         audioService.stopRinging()
         notificationService.removeAllDelivered()
         result(nil)
@@ -147,6 +151,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             return
         }
 
+        store.clearLaunchAlarmId(id)
         let snoozeMinutes = max(minutes, 1)
         let nextTime = currentTimeMillis() + Int64(snoozeMinutes) * 60_000
         record.scheduledTimeUtcMs = nextTime
@@ -155,6 +160,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         record.updatedAtMs = currentTimeMillis()
         record.platformMeta["snoozeMinutes"] = snoozeMinutes
         let fireDate = Date(timeIntervalSince1970: TimeInterval(nextTime) / 1000)
+        store.upsertRecord(record)
 
 #if canImport(AlarmKit)
         if #available(iOS 26.0, *) {
@@ -188,7 +194,6 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         }
 #endif
 
-        store.upsertRecord(record)
         notificationService.scheduleNotification(record: record, fireDate: fireDate) { [weak self] error in
             if let error {
                 self?.reportLegacyScheduleFailure(record: record, error: error)
@@ -217,7 +222,19 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             result(nil)
             return
         }
-        result(store.getRecord(for: id)?.toMap())
+        let record = store.getRecord(for: id)
+
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *),
+           let alarmID = record.flatMap(alarmKitID(for:)),
+           !isAlerting(alarmID: alarmID) {
+            markAlarmKitStopped(alarmID: alarmID)
+            result(nil)
+            return
+        }
+#endif
+
+        result(record?.toMap())
     }
 
     func getPermissionStatus(result: @escaping FlutterResult) {
@@ -531,6 +548,12 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     }
 
     @available(iOS 26.0, *)
+    private func isAlerting(alarmID: UUID) -> Bool {
+        guard let alarms = try? AlarmKit.AlarmManager.shared.alarms else { return true }
+        return alarms.contains { $0.id == alarmID && $0.state == .alerting }
+    }
+
+    @available(iOS 26.0, *)
     private func markAlarmKitStopped(alarmID: UUID) {
         guard var record = record(forAlarmKitID: alarmID), record.status == "triggered" else {
             return
@@ -538,6 +561,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         record.status = "stopped"
         record.updatedAtMs = currentTimeMillis()
         store.upsertRecord(record)
+        store.clearLaunchAlarmId(record.id)
         emitEvent(AlarmEvent(type: "stopped", id: record.id, alarm: record))
     }
 

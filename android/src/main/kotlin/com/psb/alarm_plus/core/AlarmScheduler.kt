@@ -39,10 +39,7 @@ class AlarmScheduler(private val context: Context) {
 
     fun rescheduleAll(alarms: List<AlarmEntity>) {
         for (alarm in alarms) {
-            if (
-                alarm.status == AlarmConstants.STATUS_SCHEDULED ||
-                alarm.status == AlarmConstants.STATUS_SNOOZED
-            ) {
+            if (alarm.isAwaitingTrigger()) {
                 schedule(alarm)
             }
         }
@@ -92,3 +89,8 @@ class AlarmScheduler(private val context: Context) {
     }
 }
 
+internal fun AlarmEntity.isAwaitingTrigger(): Boolean = when (status) {
+    AlarmConstants.STATUS_SCHEDULED, AlarmConstants.STATUS_SNOOZED -> true
+    AlarmConstants.STATUS_ERROR -> nextRetryAtMs != null
+    else -> false
+}
