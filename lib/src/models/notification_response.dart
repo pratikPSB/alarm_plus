@@ -18,13 +18,8 @@ enum NotificationResponseType {
 /// **Example**:
 /// ```dart
 /// void handleNotificationResponse(NotificationResponse response) {
-///   if (response.notificationResponseType ==
-///       NotificationResponseType.selectedNotificationAction) {
-///     if (response.actionId == 'stop') {
-///       print('User tapped Stop for alarm ${response.alarmId}');
-///     } else if (response.actionId == 'snooze') {
-///       print('User tapped Snooze for alarm ${response.alarmId}');
-///     }
+///   if (response.isStop) {
+///     print('User tapped Stop for alarm ${response.alarmId}');
 ///   }
 /// }
 /// ```
@@ -74,11 +69,16 @@ class NotificationResponse {
 
   /// ID of the action button tapped (if applicable).
   ///
-  /// Values:
-  /// - `'stop'`: User tapped stop/dismiss button
-  /// - `'snooze'`: User tapped snooze button
-  /// - `null`: User tapped notification body (not an action)
+  /// The value differs between Android and iOS, see [isStop].
   final String? actionId;
+
+  /// Whether the user tapped the stop button.
+  bool get isStop => _stopActionIds.contains(actionId);
+
+  static const _stopActionIds = {
+    'com.psb.alarm_plus.action.STOP',
+    'alarm_plus_stop',
+  };
 
   /// User text input from notification action (if supported).
   ///

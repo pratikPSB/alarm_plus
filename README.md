@@ -26,8 +26,9 @@ It uses `MethodChannel` + `EventChannel` and does **not** depend on `flutter_loc
   - `requestPermissions()`
 - Android Room persistence + reboot/package-replace reschedule.
 - Android notification actions (`STOP`, `SNOOZE`) work via receivers/service.
-- **Deep UI & Sound Customization**: Support for custom notification titles, bodies, custom action button texts, icons, big pictures, and custom audio assets (`.mp3`/`.wav` from Flutter assets) for both platforms via `AlarmNotificationSettings`.
-- **URL-based Images**: Load notification large icons and big pictures from HTTP/HTTPS URLs (Android uses Coil, iOS downloads synchronously).
+- **Automatic snooze**: with `ringDuration`, an alarm that nobody stops snoozes itself and rings again, see [Automatic snooze](#automatic-snooze).
+- **UI & Sound Customization** via `AlarmNotificationSettings`: title, body, button texts, icon, pictures and a sound from your Flutter assets. On iOS 26+ the system draws the alarm, so only `title`, `soundAsset` and `ringDuration` are used there. iOS 15-25 uses everything except `icon`.
+- **URL-based Images**: Load notification large icons and big pictures from HTTP/HTTPS URLs on Android and iOS 15-25. A slow download never delays the alarm.
 - **Vibration & Volume Customization**:
   - Android and iOS 15-25: set custom volume levels, fades, vibration presets, and continuous vibration.
   - iOS 26+: AlarmKit owns the alert sound and haptics; the system alarm experience intentionally does not apply app-level volume or vibration settings.
@@ -36,7 +37,7 @@ It uses `MethodChannel` + `EventChannel` and does **not** depend on `flutter_loc
 
 | Capability                   | Android                                        | iOS                                                |
 |------------------------------|------------------------------------------------|----------------------------------------------------|
-| Exact alarm timing           | Yes (`AlarmManager.setExactAndAllowWhileIdle`) | Yes on iOS 26+ (AlarmKit); best-effort local notification on iOS 15-25 |
+| Exact alarm timing           | Yes (`AlarmManager.setAlarmClock`)             | Yes on iOS 26+ (AlarmKit); best-effort local notification on iOS 15-25 |
 | Foreground ringing service   | Yes                                            | No; AlarmKit owns iOS 26+ alert playback           |
 | Wake lock-managed playback   | Yes                                            | No                                                   |
 | Full-screen/lock-screen path | Yes (full-screen intent + activity flags)      | System AlarmKit UI on iOS 26+                       |
@@ -58,24 +59,28 @@ dependencies:
 - `POST_NOTIFICATIONS` (Android 13+ runtime permission)
 - `SCHEDULE_EXACT_ALARM` (Android 12+ exact alarm policy)
 - `USE_FULL_SCREEN_INTENT` (Android 14+ capability gating)
-- Optional battery optimization exemptions for aggressive OEM firmware
+- Battery optimization: some phones stop apps in the background, see [Phones that stop apps in the background](#phones-that-stop-apps-in-the-background)
 
-For lock-screen experience, ensure your launcher/Flutter activity can show over lock screen. Example app sets:
+To show your app over the lock screen, set these attributes on your activity in `AndroidManifest.xml`, as the example app does:
 
-- `setShowWhenLocked(true)`
-- `setTurnScreenOn(true)`
+```xml
+<activity
+    android:name=".MainActivity"
+    android:showWhenLocked="true"
+    android:turnScreenOn="true">
+```
 
 ### iOS setup
 
 - iOS minimum target: `15.0`.
-- On iOS 26+, request AlarmKit permission from app flow (`requestPermissions()`). AlarmKit requires Xcode 26+ and an iOS 26+ device.
+- On iOS 26+, request AlarmKit permission from app flow (`requestPermissions()`). AlarmKit requires Xcode 26+ and an iOS 26+ device or simulator.
 - Add this required key to the host app's `Info.plist`:
   ```xml
   <key>NSAlarmKitUsageDescription</key>
   <string>This app schedules alarms that you create.</string>
   ```
 - On iOS 15-25, request notification permission from app flow (`requestPermissions()`).
-- **Required for true background alarms:** You must add the Audio Background Mode to your app's Xcode project. This allows alarms to ring out loud even if the physical silent switch is engaged and the app is in the background.
+- **Required for background alarms on iOS 15-25:** Add the Audio Background Mode to your app's Xcode project (AlarmKit on iOS 26+ doesn't need it). This allows alarms to ring out loud even if the physical silent switch is engaged and the app is in the background.
   1. Open `ios/Runner.xcworkspace`.
   2. Go to the `Runner` target -> **Signing & Capabilities**.
   3. Add **Background Modes** and check **Audio, AirPlay, and Picture in Picture**. (This automatically adds `UIBackgroundModes: audio` to your `Info.plist`).
@@ -104,18 +109,123 @@ print("Full-Screen Intent (Android 14+): ${status.fullScreenIntentGranted}");
 ### Requesting Permissions
 
 ```dart
-// Returns true if user granted permissions
-final granted = await AlarmPlus.requestPermissions();
+// Returns the new status, like getPermissionStatus()
+final status = await AlarmPlus.requestPermissions();
 
-if (!granted) {
-  // Show dialog explaining why permissions are needed
-  // User can open app settings via platform channel if desired
+if (!status.notificationsGranted ||
+    (Platform.isAndroid && !status.exactAlarmsGranted)) {
+  // Explain why the alarm can't ring without them
 }
 ```
 
-**On Android**: After `requestPermissions()`, if exact alarms fail, user must enable "Schedule exact alarm" in app settings.
+**On Android**: `requestPermissions()` opens the Settings screen of each missing permission, one after another, and returns when the user is back. Without the exact-alarm permission, `schedule()` throws a `PlatformException` with the code `ERR_PERMISSION_EXACT_ALARM_DENIED`.
 
 **On iOS**: `requestPermissions()` requests AlarmKit authorization on iOS 26+ and notification authorization on iOS 15-25.
+
+## Phones that stop apps in the background
+
+Many Android phone makers save battery by stopping apps, and alarms then ring late or not at all. No plugin can switch that off; only the user can. Two settings matter:
+
+1. **Android's battery exemption.** Your app can check it and ask for it with a dialog. Check it again whenever your app opens, because users can lose it later without noticing.
+2. **The maker's own switch.** Your app can neither read it nor set it, and Android's dialog doesn't turn it on (seen on a realme phone with Android 14; no maker documents it). So tell the user where it is, and let them confirm that it's on.
+
+| Phone | Setting to change |
+|-------|-------------------|
+| realme, OPPO, OnePlus | App info > Battery usage > "Allow background activity" |
+| Xiaomi, Redmi, POCO | App info > "Autostart" on, "Battery saver" on "No restrictions" |
+| Samsung, Android 12 and newer | Nothing more, the exemption is enough. Samsung then takes your app off "Never auto sleeping apps", so don't ask for both |
+| Samsung, Android 11 and older | Settings > Battery > Background usage limits > "Never sleeping apps" ([how to open it](https://developer.samsung.com/mobile/app-management.html)) |
+| vivo, iQOO | "Autostart" on, and Settings > Battery > "Background power consumption management" |
+| Huawei, Honor | Settings > Battery > "App launch": manage manually, all three switches on |
+| Infinix, TECNO, itel, Asus | "Auto-start" on |
+| Google, Motorola, Nokia, Sony, Nothing | Nothing more, the exemption is enough |
+
+The names differ between versions, and only a realme phone (Android 14) and a Samsung phone (Android 17) were checked. [dontkillmyapp.com](https://dontkillmyapp.com) has a page with pictures for most makers.
+
+On realme, OPPO and OnePlus, ask for the switch first: turning it on sets the exemption as well, so your app can see that it worked.
+
+This example leaves out Samsung phones with Android 11 and older. It uses [`permission_handler`](https://pub.dev/packages/permission_handler) and [`url_launcher`](https://pub.dev/packages/url_launcher). Add this to your `AndroidManifest.xml`:
+
+```xml
+<uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+```
+
+```dart
+import 'dart:io';
+
+import 'package:alarm_plus/alarm_plus.dart';
+import 'package:flutter/material.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+const _oppo = 'open Battery usage and switch on "Allow background activity".';
+const _autoStart = 'switch on "Auto-start" for this app.';
+const _directions = {
+  'realme': _oppo,
+  'oppo': _oppo,
+  'oneplus': _oppo,
+  'xiaomi': 'switch on "Autostart" and set "Battery saver" to "No restrictions".',
+  'vivo': 'switch on "Autostart" and allow background power consumption.',
+  'huawei': 'open "App launch" and manage this app manually.',
+  'honor': 'open "App launch" and manage this app manually.',
+  'infinix': _autoStart,
+  'tecno': _autoStart,
+  'itel': _autoStart,
+  'asus': _autoStart,
+};
+
+Future<String> phoneMaker() async {
+  final status = await AlarmPlus.getPermissionStatus();
+  final name = '${status.platformMeta['manufacturer']}';
+  return name.toLowerCase().split(' ').first;
+}
+
+/// Call it after the first alarm was scheduled, and from your settings.
+Future<void> allowBackgroundUse(BuildContext context) async {
+  if (!Platform.isAndroid) return;
+  final maker = await phoneMaker();
+  final directions = _directions[maker];
+  if (directions != _oppo) {
+    await Permission.ignoreBatteryOptimizations.request();
+  }
+  if (directions == null || !context.mounted) return;
+  await showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('Let your alarms ring on time'),
+      content: Text('Your phone may stop this app. In its settings, $directions'),
+      actions: [
+        TextButton(
+          onPressed: () => launchUrl(
+            Uri.https('dontkillmyapp.com'),
+            mode: LaunchMode.externalApplication,
+          ),
+          child: const Text('Help'),
+        ),
+        TextButton(
+          onPressed: () {
+            Navigator.pop(context);
+            openAppSettings();
+          },
+          child: const Text('Open settings'),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Call it when the app resumes, and show a warning if it returns true.
+Future<bool> mayMissAlarms() async =>
+    Platform.isAndroid &&
+    !await Permission.ignoreBatteryOptimizations.isGranted;
+```
+
+Good to know:
+
+- **Google Play** only accepts `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` if the core function of your app suffers without the exemption. Read the [policy](https://developer.android.com/training/monitoring-device-state/doze-standby#support_for_other_use_cases) first. Without that permission, send users to the list with `Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS`.
+- **With the exemption, Android allows exact alarms by itself** and may no longer list your app under "Alarms & reminders". That's normal; `exactAlarmsGranted` stays `true`.
+- **After a force stop, Android rings nothing** until the app is opened again. `alarm_plus` then books the waiting alarms again; an alarm whose time has already passed is not rung late.
+- Doze, Android's own battery saving, doesn't delay the alarms, because they use `setAlarmClock`.
 
 ## Usage
 
@@ -135,7 +245,7 @@ Future<void> setup() async {
     onDidReceiveBackgroundNotificationResponse: receiveBackgroundNotification,
   );
   await AlarmPlus.requestPermissions();
-  
+
   // Schedule alarm for local time (automatically converted to UTC internally)
   final alarmTime = DateTime.now().add(const Duration(minutes: 2));
   
@@ -187,6 +297,26 @@ For advanced volume control, use `VolumeFadeStep`:
 
 **Time Handling**: Always pass **local DateTime** to `schedule()`. The plugin automatically converts to UTC internally (`scheduledTimeUtcMs`). The `scheduledTimeLocalIso` field in AlarmModel is for UI display.
 
+### Automatic snooze
+
+```dart
+await AlarmPlus.schedule(
+  id: 'wake_up',
+  time: alarmTime,
+  notificationSettings: const AlarmNotificationSettings(
+    title: 'Wake Up!',
+    ringDuration: Duration(minutes: 5),
+  ),
+);
+```
+
+If nobody reacts for 5 minutes, the alarm snoozes for 10 minutes and rings again. This goes on until someone stops it. Without a `ringDuration` it rings until someone reacts.
+
+- **Android**: the next ring is booked as soon as the alarm starts, so it also comes if the app is killed while it rings. Without the exact-alarm permission it can't be booked, and the alarm rings on. If a second alarm starts to ring, the first one snoozes.
+- **iOS**: works only while the app is running. iOS has no way to end an alarm of an app that is suspended or closed, so there it rings until the user stops it.
+
+Your app gets a `snoozed` event, for example to close its ring screen.
+
 ### Alarm at a time of day
 
 ```dart
@@ -202,6 +332,8 @@ await AlarmPlus.scheduleAtTimeOfDay(
 The repeat is handled natively, so it goes on when the app is never opened. The alarm keeps its local time when the time zone or daylight saving changes. `stop()` and `snooze()` leave the repeat in place; `cancel()` and `delete()` end it.
 
 ### Trigger now
+
+Rings at once and needs no exact-alarm permission. `data['id']` becomes the alarm's id; without it, the plugin makes one up.
 
 ```dart
 await AlarmPlus.triggerNow(
@@ -232,13 +364,21 @@ final sub = AlarmPlus.events.listen((event) {
 
 - `triggered`: Alarm fired. `meta = {"driftMs": <ms delay from scheduled time>}` — use `driftMs` to monitor scheduling accuracy.
 - `stopped`: User dismissed alarm. `meta = {}`
-- `snoozed`: User snoozed alarm. `meta = {"minutes": <snooze duration>}`
-- `error`: Scheduling failed (e.g., permission denied). Contains `errorCode` and `errorMessage`.
-- `permissionChanged`: User changed notification/alarm permissions. `meta = entire PermissionStatus`
+- `snoozed`: The user snoozed the alarm, or it snoozed itself after its `ringDuration`. `meta = {"minutes": <snooze duration>}`
+- `error`: On Android, an alarm failed to ring. On iOS, scheduling failed. Contains `errorCode` and `errorMessage`.
+- `permissionChanged`: Sent when `requestPermissions()` is done, not when the user changes a permission in Settings. `meta` is the new status on iOS and `{"before": <status>, "after": <status>}` on Android.
 
 **Error Handling Example**:
 
+If an alarm can't be scheduled, the call itself throws. Problems that come up later arrive as `error` events:
+
 ```dart
+try {
+  await AlarmPlus.schedule(id: 'wake_up', time: alarmTime);
+} on PlatformException catch (error) {
+  print("Not scheduled: ${error.code} - ${error.message}");
+}
+
 final sub = AlarmPlus.events.listen((event) {
   if (event.type == "error") {
     print("Alarm ${event.id} failed: ${event.errorCode} - ${event.errorMessage}");
@@ -259,7 +399,9 @@ await AlarmPlus.delete('wake_up');
 
 ### Background Notification Responses
 
-When users tap stop/snooze buttons on an alarm notification **while the app is in the background or killed**, the callback function runs in a **separate Dart isolate**:
+**On Android**, when users tap stop/snooze on an alarm notification **while the app is in the background or killed**, the callback function runs in a **separate Dart isolate**. The buttons work without it. The snooze button waits 10 minutes; use `snooze()` for another time.
+
+**On iOS 15-25** there is no background isolate: `onDidReceiveNotificationResponse` gets the response, after the next start if the app wasn't running. **On iOS 26+** neither callback is called, so listen to `events` instead.
 
 ```dart
 @pragma('vm:entry-point')
@@ -268,7 +410,7 @@ void receiveBackgroundNotification(NotificationResponse notificationResponse) {
   // Main app state (shared variables, singletons) is NOT accessible here
   // Only use this to log, update persistence, or call MethodChannel
   
-  print("Stop/Snooze tapped: ${notificationResponse.actionId}");
+  print(notificationResponse.isStop ? "Stop tapped" : "Snooze tapped");
 }
 ```
 
@@ -293,29 +435,30 @@ Represents the full state of a scheduled or triggered alarm.
 - `createdAtMs`, `updatedAtMs` (int): Record creation/update timestamps
 - `lastTriggeredAtMs` (int?): When the alarm actually fired (may differ from scheduled time)
 - `lastDriftMs` (int?): **Drift tracking** — difference in milliseconds: `(lastTriggeredAtMs - scheduledTimeUtcMs)`. Use to monitor scheduler accuracy. Positive = late, negative = early.
-- `retryCount` (int): Number of retry attempts (Android only; bounded retry metadata)
+- `retryCount` (int): Number of retry attempts (Android only). An alarm that fails to ring is tried again after 15 seconds and once more after 60 seconds.
 - `nextRetryAtMs` (int?): Timestamp of next retry attempt (if applicable)
 - `platformMeta` (Map): Platform-specific runtime metadata (e.g., Android notification ID, iOS notification request ID)
 
 **Usage Example** (check drift):
 
 ```dart
-final alarm = await AlarmPlus.getById('wake_up');
-if (alarm != null && alarm.lastDriftMs != null) {
-  print("Alarm triggered ${alarm.lastDriftMs}ms ${alarm.lastDriftMs! > 0 ? 'late' : 'early'}");
+for (final alarm in await AlarmPlus.getAll()) {
+  final driftMs = alarm.lastDriftMs;
+  if (driftMs != null) {
+    print("${alarm.id} rang ${driftMs.abs()}ms ${driftMs < 0 ? 'early' : 'late'}");
+  }
 }
 ```
-
 
 ## Reliability Notes
 
 Android path is reliability-first:
 
-- exact alarm scheduling
+- exact alarm scheduling with `setAlarmClock`, which Doze doesn't delay
 - receiver -> immediate foreground service handoff
 - wake-lock-backed playback
 - persisted alarm state transitions
-- boot/package/time-change reschedule
+- boot/package/time-change reschedule, and again when the app starts after a force stop
 - trigger drift metrics persisted in model
 - bounded retry metadata (`retryCount`, `nextRetryAtMs`)
 
@@ -323,14 +466,15 @@ iOS uses a versioned approach:
 
 - **iOS 26+**: Native AlarmKit schedules the system-managed alarm UI, sound, and lifecycle. AlarmKit works through Focus and Silent mode without a Flutter dependency.
 - **iOS 15-25**: Local notifications and the existing best-effort AVAudioPlayer path remain the fallback.
-- The Dart `snooze()` API reschedules the current alarm. iOS 26+ uses the standard AlarmKit Stop action; no countdown widget extension is required.
+- The Dart `snooze()` API reschedules the current alarm. On iOS 26+ the system alarm only has a Stop button, so offer snooze in your app; no countdown widget extension is required.
 
 ## Troubleshooting
 
-- If Android alarms are delayed on vendor ROMs: verify battery/background restrictions for the app.
-- If exact alarms fail: check `getPermissionStatus().exactAlarmsGranted`.
-- If full-screen doesn’t appear on Android 14+: check `fullScreenIntentGranted` and open settings via `requestPermissions()`.
-- If iOS 26+ alarms fail: verify `NSAlarmKitUsageDescription`, AlarmKit authorization, Xcode 26+, and a physical iOS 26+ device.
+- If alarms are late or missing on some Android phones: see [Phones that stop apps in the background](#phones-that-stop-apps-in-the-background).
+- If an Android alarm rings silently: check the alarm volume, and whether Do Not Disturb allows alarms.
+- If scheduling fails on Android: check `getPermissionStatus().exactAlarmsGranted`.
+- If full-screen doesn’t appear on Android 14+: check `fullScreenIntentGranted` and open settings via `requestPermissions()`. While the phone is unlocked and in use, Android shows a notification instead.
+- If iOS 26+ alarms fail: verify `NSAlarmKitUsageDescription`, AlarmKit authorization (Settings > Apps > your app > Alarms) and Xcode 26+.
 - If iOS 15-25 alarms do not alert: verify notification authorization and system notification settings.
 
 ## Example

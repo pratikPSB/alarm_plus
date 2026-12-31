@@ -9,6 +9,7 @@ enum AlarmConstants {
 
     static let userInfoAlarmIdKey = "alarm_id"
     static let userInfoPayloadJsonKey = "payload_json"
+    static let userInfoBookingIdKey = "bookingId"
     static let notificationCategoryId = "alarm_plus_category"
     static let actionStopId = "alarm_plus_stop"
     static let actionSnoozeId = "alarm_plus_snooze"

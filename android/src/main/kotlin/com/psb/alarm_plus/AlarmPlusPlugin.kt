@@ -96,7 +96,7 @@ class AlarmPlusPlugin :
             AlarmConstants.METHOD_GET_LAST_NOTIFICATION_RESPONSE -> runAsync(result) {
                 consumePendingNotificationResponse()
             }
-            "triggerNow" -> runAsync(result) {
+            "triggerNow" -> runLocked(result) {
                 val data = call.argument<Map<String, Any?>>("data") ?: emptyMap()
                 val id = data["id"]?.toString().takeUnless { it.isNullOrBlank() }
                     ?: "trigger_${UUID.randomUUID()}"
@@ -106,6 +106,8 @@ class AlarmPlusPlugin :
                 call.argument<Map<String, Any?>>("notificationSettings")?.let {
                     platformMeta["notificationSettings"] = it
                 }
+                // A snooze of the same alarm would ring a second time.
+                scheduler.cancel(id)
                 val entity = repository.upsertScheduled(
                     id = id,
                     scheduledTimeUtcMs = now,
@@ -124,7 +126,13 @@ class AlarmPlusPlugin :
                     )
                     putExtra(AlarmConstants.EXTRA_RETRY_COUNT, 0)
                 }
-                ContextCompat.startForegroundService(appContext, serviceIntent)
+                try {
+                    ContextCompat.startForegroundService(appContext, serviceIntent)
+                } catch (error: Throwable) {
+                    // Otherwise it would still ring after the next reboot.
+                    repository.markError(id, retryCount = 0, nextRetryAtMs = null)
+                    throw error
+                }
                 null
             }
             "schedule" -> runLocked(result) {

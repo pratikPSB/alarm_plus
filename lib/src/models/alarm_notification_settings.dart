@@ -46,6 +46,7 @@ class AlarmNotificationSettings {
     this.largeIconUrl,
     this.bigPictureUrl,
     this.payload,
+    this.ringDuration,
     this.vibrationSettings = const VibrationSettings(),
     this.volumeSettings = const VolumeSettings(),
   });
@@ -64,6 +65,9 @@ class AlarmNotificationSettings {
       largeIconUrl: map['largeIconUrl']?.toString(),
       bigPictureUrl: map['bigPictureUrl']?.toString(),
       payload: map['payload']?.toString(),
+      ringDuration: map['ringDurationMs'] != null
+          ? Duration(milliseconds: (map['ringDurationMs'] as num).toInt())
+          : null,
       vibrationSettings: map['vibrationSettings'] != null
           ? VibrationSettings.fromMap(
               Map<String, dynamic>.from(map['vibrationSettings'] as Map),
@@ -148,6 +152,16 @@ class AlarmNotificationSettings {
   /// For structured data, serialize to JSON string yourself.
   final String? payload;
 
+  /// How long the alarm rings if nobody reacts.
+  ///
+  /// After that it snoozes for 10 minutes and rings again, until it is stopped.
+  /// If null, it rings until someone reacts.
+  /// - **Android**: Needs the exact-alarm permission; without it, the alarm
+  ///   rings on
+  /// - **iOS**: Works only while the app is running. No app can end an alarm
+  ///   of the system while it is suspended or closed
+  final Duration? ringDuration;
+
   /// Configuration for vibration pattern and behavior.
   final VibrationSettings vibrationSettings;
 
@@ -170,6 +184,7 @@ class AlarmNotificationSettings {
       if (largeIconUrl != null) 'largeIconUrl': largeIconUrl,
       if (bigPictureUrl != null) 'bigPictureUrl': bigPictureUrl,
       if (payload != null) 'payload': payload,
+      if (ringDuration != null) 'ringDurationMs': ringDuration!.inMilliseconds,
       'vibrationSettings': vibrationSettings.toMap(),
       'volumeSettings': volumeSettings.toMap(),
     };

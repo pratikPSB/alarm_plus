@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import com.psb.alarm_plus.data.AlarmEntity
 import com.psb.alarm_plus.data.AlarmRepository
 import com.psb.alarm_plus.runtime.AlarmRingingService
@@ -18,9 +19,8 @@ class AlarmScheduler(private val context: Context) {
         val pendingIntent = buildTriggerPendingIntent(entity)
         val triggerAtMs = entity.scheduledTimeUtcMs
         try {
-            alarmManager.setExactAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                triggerAtMs,
+            alarmManager.setAlarmClock(
+                AlarmManager.AlarmClockInfo(triggerAtMs, buildShowPendingIntent()),
                 pendingIntent
             )
             AlarmLog.i(
@@ -28,7 +28,7 @@ class AlarmScheduler(private val context: Context) {
                 "Scheduled id=${entity.id} at=$triggerAtMs status=${entity.status}"
             )
         } catch (error: Throwable) {
-            AlarmLog.e("schedule", "setExactAndAllowWhileIdle failed id=${entity.id}", error)
+            AlarmLog.e("schedule", "setAlarmClock failed id=${entity.id}", error)
             throw error
         }
     }
@@ -46,36 +46,75 @@ class AlarmScheduler(private val context: Context) {
         includeOverdue: Boolean = true
     ) = synchronized(LOCK) {
         val nowMs = System.currentTimeMillis()
+        val bootedAtMs = nowMs - SystemClock.elapsedRealtime()
         val isInterrupted = hasProcessRestarted && !AlarmRingingService.isRunning
-        for (alarm in repository.getAll()) {
+        for (stored in repository.getAll()) {
             try {
+                val alarm = if (isInterrupted) snoozeIfInterrupted(stored, repository) else stored
                 val nextAtMs = alarm.nextOccurrenceAtMs(nowMs, isInterrupted)
                 when {
                     nextAtMs != null -> scheduleAt(nextAtMs, alarm, repository)
                     alarm.isAwaitingTrigger() -> when {
                         includeOverdue || alarm.scheduledTimeUtcMs > nowMs -> schedule(alarm)
-                        nowMs - alarm.scheduledTimeUtcMs > DUE_GRACE_MS ->
+                        nowMs - alarm.scheduledTimeUtcMs > DUE_GRACE_MS -> {
+                            // After a reboot, AlarmBootReceiver still rings it.
+                            if (alarm.status == AlarmConstants.STATUS_SNOOZED &&
+                                alarm.scheduledTimeUtcMs > bootedAtMs
+                            ) {
+                                repository.markMissed(alarm.id)
+                            }
                             moveToNextOccurrence(alarm, repository)
+                        }
                     }
                     alarm.status == AlarmConstants.STATUS_TRIGGERED ->
                         if (isInterrupted) {
-                            repository.markStopped(alarm.id)
+                            repository.markMissed(alarm.id)
                         } else {
-                            bookNextOccurrence(alarm)
+                            bookNextRing(alarm)
                         }
                 }
             } catch (error: Throwable) {
-                AlarmLog.e("schedule", "Reschedule failed id=${alarm.id}", error)
+                AlarmLog.e("schedule", "Reschedule failed id=${stored.id}", error)
             }
         }
         AlarmLog.i("schedule", "Rescheduled alarms")
     }
 
     // Leaves the ringing alarm's record alone.
-    fun bookNextOccurrence(alarm: AlarmEntity) {
-        val nextAtMs = alarm.followingOccurrenceAtMs(System.currentTimeMillis()) ?: return
+    fun bookNextRing(alarm: AlarmEntity) {
+        val nextAtMs = autoSnoozeAtMs(alarm)
+            ?: alarm.followingOccurrenceAtMs(System.currentTimeMillis())
+            ?: return
         schedule(alarm.copy(scheduledTimeUtcMs = nextAtMs, retryCount = 0))
     }
+
+    fun snoozeUntil(
+        atMs: Long,
+        alarm: AlarmEntity,
+        repository: AlarmRepository,
+        minutes: Int = AlarmConstants.DEFAULT_SNOOZE_MINUTES
+    ): AlarmEntity =
+        repository.upsertScheduled(
+            id = alarm.id,
+            scheduledTimeUtcMs = atMs,
+            scheduledTimeLocalIso = AlarmRepository.localIsoFromUtcMillis(atMs),
+            payloadJson = alarm.payloadJson,
+            status = AlarmConstants.STATUS_SNOOZED,
+            platformMeta = AlarmJson.withAlarmSettings(
+                alarm.platformMetaJson,
+                mapOf("snoozeMinutes" to minutes)
+            )
+        )
+
+    private fun snoozeIfInterrupted(alarm: AlarmEntity, repository: AlarmRepository): AlarmEntity {
+        if (alarm.status != AlarmConstants.STATUS_TRIGGERED) return alarm
+        val atMs = autoSnoozeAtMs(alarm) ?: return alarm
+        return snoozeUntil(atMs, alarm, repository)
+    }
+
+    // Without exact alarms it can't come back, so it has to ring on.
+    private fun autoSnoozeAtMs(alarm: AlarmEntity): Long? =
+        if (canScheduleExactAlarms()) alarm.autoSnoozeAtMs() else null
 
     fun moveToNextOccurrence(alarm: AlarmEntity, repository: AlarmRepository) {
         val nextAtMs = alarm.followingOccurrenceAtMs(System.currentTimeMillis()) ?: return
@@ -128,6 +167,18 @@ class AlarmScheduler(private val context: Context) {
         )
     }
 
+    // Opens the app when the user taps the next alarm in the system UI.
+    private fun buildShowPendingIntent(): PendingIntent? {
+        val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            ?: return null
+        return PendingIntent.getActivity(
+            context,
+            SHOW_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun canScheduleExactAlarms(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
@@ -139,6 +190,8 @@ class AlarmScheduler(private val context: Context) {
     companion object {
         internal val LOCK = Any()
         private const val DUE_GRACE_MS = 60_000L
+        // Above every value of AlarmIds.requestCodeFor.
+        private const val SHOW_REQUEST_CODE = 700_000
     }
 }
 
@@ -146,6 +199,19 @@ internal fun AlarmEntity.isAwaitingTrigger(): Boolean = when (status) {
     AlarmConstants.STATUS_SCHEDULED, AlarmConstants.STATUS_SNOOZED -> true
     AlarmConstants.STATUS_ERROR -> nextRetryAtMs != null
     else -> false
+}
+
+@Suppress("UNCHECKED_CAST")
+internal fun AlarmEntity.notificationSettings(): Map<String, Any?>? =
+    AlarmJson.toMap(platformMetaJson)["notificationSettings"] as? Map<String, Any?>
+
+internal fun AlarmEntity.ringDurationMs(): Long? =
+    (notificationSettings()?.get("ringDurationMs") as? Number)?.toLong()?.takeIf { it > 0 }
+
+internal fun AlarmEntity.autoSnoozeAtMs(): Long? {
+    val ringDurationMs = ringDurationMs() ?: return null
+    val triggeredAtMs = lastTriggeredAtMs ?: return null
+    return triggeredAtMs + ringDurationMs + AlarmConstants.DEFAULT_SNOOZE_MINUTES * 60_000L
 }
 
 internal fun AlarmEntity.nextOccurrenceAtMs(

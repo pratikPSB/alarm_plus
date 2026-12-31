@@ -35,6 +35,8 @@ import com.psb.alarm_plus.core.AlarmEventDispatcher
 import com.psb.alarm_plus.core.AlarmIds
 import com.psb.alarm_plus.core.AlarmLog
 import com.psb.alarm_plus.core.AlarmScheduler
+import com.psb.alarm_plus.core.notificationSettings
+import com.psb.alarm_plus.core.ringDurationMs
 import com.psb.alarm_plus.data.AlarmRepository
 import com.psb.alarm_plus.core.AlarmJson
 import com.psb.alarm_plus.data.AlarmEntity
@@ -83,9 +85,14 @@ class AlarmRingingService : Service() {
         if (action != null) {
             ensureForeground(alarmId, null)
         }
+        runLocked(action, alarmId) { handle(action, intent, alarmId, startId) }
+        return START_STICKY
+    }
+
+    private fun runLocked(action: String?, alarmId: String?, block: () -> Unit) {
         executor.execute {
             try {
-                synchronized(AlarmScheduler.LOCK) { handle(action, intent, alarmId, startId) }
+                synchronized(AlarmScheduler.LOCK) { block() }
             } catch (error: Throwable) {
                 AlarmLog.e("service", "Error handling action=$action", error)
                 emitError(
@@ -95,7 +102,6 @@ class AlarmRingingService : Service() {
                 )
             }
         }
-        return START_STICKY
     }
 
     private fun handle(action: String?, intent: Intent, alarmId: String?, startId: Int) {
@@ -141,7 +147,7 @@ class AlarmRingingService : Service() {
         )
 
         val replacedAlarmId = activeAlarmId?.takeIf { it != alarm.id && mediaPlayer != null }
-        replacedAlarmId?.let(::markStopped)
+        replacedAlarmId?.let { id -> bookSafely(alarm) { finishUnanswered(id) } }
 
         repository.markTriggered(
             id = alarm.id,
@@ -156,12 +162,13 @@ class AlarmRingingService : Service() {
         )
         setLaunchAlarmId(alarm.id)
         // Survives the process being killed while the alarm rings.
-        bookSafely(alarm) { scheduler.bookNextOccurrence(alarm) }
+        bookSafely(alarm) { scheduler.bookNextRing(alarm.copy(lastTriggeredAtMs = now)) }
 
         try {
             ensureForeground(alarm.id, alarm)
             startAlarmAudio(alarm)
             activeAlarmId = alarm.id
+            limitRinging(alarm, startId)
             val updated = repository.getById(alarm.id) ?: alarm
             AlarmEventDispatcher.emit(
                 event(
@@ -181,34 +188,66 @@ class AlarmRingingService : Service() {
         }
     }
 
-    private fun onStopAction(alarmId: String?, startId: Int) {
-        (alarmId ?: activeAlarmId)?.let(::markStopped)
+    private fun limitRinging(alarm: AlarmEntity, startId: Int) {
+        val ringDurationMs = alarm.ringDurationMs() ?: return
+        val player = mediaPlayer
+        mainHandler.postDelayed({
+            runLocked("auto_snooze", alarm.id) {
+                if (mediaPlayer !== player) return@runLocked
+                if (!scheduler.canScheduleExactAlarms()) {
+                    AlarmLog.w("service", "Rings on, exact alarms are off id=${alarm.id}")
+                    return@runLocked
+                }
+                finishUnanswered(alarm.id)
+                stopRinging(startId)
+            }
+        }, ringDurationMs)
+    }
+
+    private fun finishUnanswered(id: String) {
+        val alarm = repository.getById(id)
+        val hasRingDuration = alarm?.ringDurationMs() != null
+        if (hasRingDuration &&
+            alarm?.status == AlarmConstants.STATUS_TRIGGERED &&
+            scheduler.canScheduleExactAlarms()
+        ) {
+            snooze(alarm, AlarmConstants.DEFAULT_SNOOZE_MINUTES)
+        } else {
+            markStopped(id, isMissed = hasRingDuration)
+        }
+    }
+
+    private fun stopRinging(startId: Int) {
         stopPlayback()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
     }
 
-    private fun markStopped(id: String) {
+    private fun onStopAction(alarmId: String?, startId: Int) {
+        (alarmId ?: activeAlarmId)?.let { markStopped(it) }
+        stopRinging(startId)
+    }
+
+    private fun markStopped(id: String, isMissed: Boolean = false) {
         val alarm = repository.getById(id)
-        if (alarm?.nextRetryAtMs != null) scheduler.cancel(id)
         // The app may have scheduled or canceled the same id again while it was ringing.
-        val hasRung = alarm?.status == AlarmConstants.STATUS_TRIGGERED ||
-            alarm?.status == AlarmConstants.STATUS_ERROR
-        if (hasRung) repository.markStopped(id)
+        val hasRung = alarm?.status in RUNG_STATUSES
+        if (hasRung) {
+            scheduler.cancel(id)
+            if (isMissed) repository.markMissed(id) else repository.markStopped(id)
+        }
         val stopped = repository.getById(id)
         if (hasRung && stopped != null) {
             bookSafely(stopped) { scheduler.moveToNextOccurrence(stopped, repository) }
         }
         clearLaunchAlarmId(id)
-        stopped?.let {
-            AlarmEventDispatcher.emit(
-                event(
-                    type = AlarmConstants.EVENT_TYPE_STOPPED,
-                    id = id,
-                    alarm = repository.toPlatformMap(it)
-                )
+        AlarmEventDispatcher.emit(
+            event(
+                type = AlarmConstants.EVENT_TYPE_STOPPED,
+                id = id,
+                alarm = stopped?.let(repository::toPlatformMap)
             )
-        }
+        )
         AlarmLog.i("service", "Stopped id=$id")
     }
 
@@ -227,57 +266,34 @@ class AlarmRingingService : Service() {
 
     private fun onSnoozeAction(alarmId: String?, minutes: Int, startId: Int) {
         val id = alarmId ?: activeAlarmId
-        if (id == null) {
-            stopPlayback()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
-            return
-        }
-        val existing = repository.getById(id)
-        if (existing == null) {
+        val existing = id?.let(repository::getById)
+        if (existing != null) {
+            snooze(existing, minutes)
+        } else if (id != null) {
             emitError(
                 id = id,
                 code = AlarmConstants.ERROR_ALARM_NOT_FOUND,
                 message = "Cannot snooze missing alarm"
             )
-            stopPlayback()
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf(startId)
-            return
         }
+        stopRinging(startId)
+    }
+
+    private fun snooze(existing: AlarmEntity, minutes: Int) {
+        val id = existing.id
         val nextTimeMs = System.currentTimeMillis() + minutes.coerceAtLeast(1) * 60_000L
-        val newRecord = repository.upsertScheduled(
-            id = existing.id,
-            scheduledTimeUtcMs = nextTimeMs,
-            scheduledTimeLocalIso = AlarmRepository.localIsoFromUtcMillis(nextTimeMs),
-            payloadJson = existing.payloadJson,
-            status = AlarmConstants.STATUS_SNOOZED,
-            retryCount = 0,
-            nextRetryAtMs = null,
-            platformMeta = AlarmJson.withAlarmSettings(
-                existing.platformMetaJson,
-                mapOf(
-                    "snoozeMinutes" to minutes,
-                    "source" to "notification_action"
-                )
-            )
-        )
-        scheduler.schedule(newRecord)
-        repository.markSnoozed(id, retryCount = 0)
+        val snoozed = scheduler.snoozeUntil(nextTimeMs, existing, repository, minutes)
+        scheduler.schedule(snoozed)
         clearLaunchAlarmId(id)
-        val updated = repository.getById(id) ?: newRecord
         AlarmEventDispatcher.emit(
             event(
                 type = AlarmConstants.EVENT_TYPE_SNOOZED,
                 id = id,
-                alarm = repository.toPlatformMap(updated),
+                alarm = repository.toPlatformMap(snoozed),
                 meta = mapOf("minutes" to minutes)
             )
         )
         AlarmLog.i("service", "Snoozed id=$id minutes=$minutes")
-        stopPlayback()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
     }
 
     private fun scheduleRetry(alarmId: String, currentRetryCount: Int, cause: Throwable) {
@@ -331,9 +347,9 @@ class AlarmRingingService : Service() {
 
     private fun startAlarmAudio(alarm: AlarmEntity) {
         stopPlayback()
-        acquireWakeLock()
+        acquireWakeLock(alarm.ringDurationMs() ?: 0)
 
-        val settings = notificationSettings(alarm)
+        val settings = alarm.notificationSettings()
         val soundAsset = settings?.get("soundAsset") as? String
         
         @Suppress("UNCHECKED_CAST")
@@ -516,7 +532,7 @@ class AlarmRingingService : Service() {
         releaseWakeLock()
     }
 
-    private fun acquireWakeLock() {
+    private fun acquireWakeLock(ringDurationMs: Long) {
         if (wakeLock?.isHeld == true) {
             return
         }
@@ -527,7 +543,7 @@ class AlarmRingingService : Service() {
                 AlarmConstants.SERVICE_WAKELOCK_TAG
             ).apply {
                 setReferenceCounted(false)
-                acquire(AlarmConstants.SERVICE_WAKELOCK_TIMEOUT_MS)
+                acquire(ringDurationMs + AlarmConstants.SERVICE_WAKELOCK_TIMEOUT_MS)
             }
     }
 
@@ -559,7 +575,7 @@ class AlarmRingingService : Service() {
     }
 
     private fun showImagesWhenLoaded(alarm: AlarmEntity) {
-        val settings = notificationSettings(alarm) ?: return
+        val settings = alarm.notificationSettings() ?: return
         val largeIconSource = imageSource(settings, "largeIcon")
         val bigPictureSource = imageSource(settings, "bigPicture")
         if (largeIconSource == null && bigPictureSource == null) return
@@ -619,17 +635,13 @@ class AlarmRingingService : Service() {
         null
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun notificationSettings(alarm: AlarmEntity): Map<String, Any?>? =
-        AlarmJson.toMap(alarm.platformMetaJson)["notificationSettings"] as? Map<String, Any?>
-
     private fun buildRingingNotification(
         alarmId: String?,
         alarm: AlarmEntity?,
         largeIcon: Bitmap? = null,
         bigPicture: Bitmap? = null
     ): Notification {
-        val settings = alarm?.let(::notificationSettings)
+        val settings = alarm?.notificationSettings()
         val title =
             settings?.get("title") as? String ?: getString(R.string.alarm_plus_notification_title)
         val body =
@@ -813,6 +825,12 @@ class AlarmRingingService : Service() {
         @Volatile
         internal var isRunning = false
             private set
+
+        private val RUNG_STATUSES = setOf(
+            AlarmConstants.STATUS_TRIGGERED,
+            AlarmConstants.STATUS_SNOOZED,
+            AlarmConstants.STATUS_ERROR
+        )
     }
 
     private sealed interface ImageSource {

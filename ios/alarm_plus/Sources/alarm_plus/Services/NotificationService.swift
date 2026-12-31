@@ -65,18 +65,24 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         }
 
         content.categoryIdentifier = categoryId
+        let bookingId = UUID().uuidString
         content.userInfo = [
             AlarmConstants.userInfoAlarmIdKey: record.id,
-            AlarmConstants.userInfoPayloadJsonKey: record.payloadJson ?? ""
+            AlarmConstants.userInfoPayloadJsonKey: record.payloadJson ?? "",
+            AlarmConstants.userInfoBookingIdKey: bookingId
         ]
 
-        let finalize = { (attachment: UNNotificationAttachment?) in
+        let add = { (attachment: UNNotificationAttachment?) in
             let fireComponents = timeOfDay?.dateComponents
                 ?? [Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)]
             // iOS moves the image file, so only one request can use it.
             if let attachment = attachment, fireComponents.count == 1 { content.attachments = [attachment] }
+            // A calendar trigger whose second has passed never fires.
+            let isDue = timeOfDay == nil && fireDate.timeIntervalSinceNow < 2
             for components in fireComponents {
-                let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: timeOfDay?.repeats ?? false)
+                let trigger: UNNotificationTrigger = isDue
+                    ? UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
+                    : UNCalendarNotificationTrigger(dateMatching: components, repeats: timeOfDay?.repeats ?? false)
                 let request = UNNotificationRequest(
                     identifier: self.notificationId(for: record.id, weekday: components.weekday),
                     content: content,
@@ -86,21 +92,36 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
             }
         }
 
-        if let bigPicture = ns?["bigPictureAsset"] as? String, let attachment = assetResolver?.resolveImageAsset(bigPicture) {
-            finalize(attachment)
-        } else if let largeIcon = ns?["largeIconAsset"] as? String, let attachment = assetResolver?.resolveImageAsset(largeIcon) {
-            finalize(attachment)
-        } else if let bigPictureUrl = ns?["bigPictureUrl"] as? String {
-            assetResolver?.resolveImageUrl(bigPictureUrl) { attachment in
-                if let attachment = attachment { finalize(attachment) }
-                else if let largeIconUrl = ns?["largeIconUrl"] as? String {
-                    self.assetResolver?.resolveImageUrl(largeIconUrl, completion: finalize)
-                } else { finalize(nil) }
+        let localImage = ["bigPictureAsset", "largeIconAsset"].lazy
+            .compactMap { ns?[$0] as? String }
+            .compactMap { self.assetResolver?.resolveImageAsset($0) }
+            .first
+        add(localImage)
+        guard localImage == nil, timeOfDay?.dateComponents.count ?? 1 == 1 else { return }
+
+        // The alarm is booked first, so a slow download can't delay it or bring it back.
+        resolveRemoteImage(["bigPictureUrl", "largeIconUrl"].compactMap { ns?[$0] as? String }) { attachment in
+            self.notificationCenter.getPendingNotificationRequests { requests in
+                let isWaiting = requests.contains {
+                    $0.content.userInfo[AlarmConstants.userInfoBookingIdKey] as? String == bookingId
+                }
+                guard isWaiting, timeOfDay != nil || fireDate.timeIntervalSinceNow > 2 else { return }
+                add(attachment)
             }
-        } else if let largeIconUrl = ns?["largeIconUrl"] as? String {
-            assetResolver?.resolveImageUrl(largeIconUrl, completion: finalize)
-        } else {
-            finalize(nil)
+        }
+    }
+
+    private func resolveRemoteImage(
+        _ urls: [String],
+        completion: @escaping (UNNotificationAttachment) -> Void
+    ) {
+        guard let url = urls.first else { return }
+        assetResolver?.resolveImageUrl(url) { attachment in
+            if let attachment {
+                completion(attachment)
+            } else {
+                self.resolveRemoteImage(Array(urls.dropFirst()), completion: completion)
+            }
         }
     }
 
@@ -109,6 +130,11 @@ class NotificationService: NSObject, UNUserNotificationCenterDelegate {
         notificationCenter.removePendingNotificationRequests(
             withIdentifiers: weekdays.map { notificationId(for: id, weekday: $0) }
         )
+    }
+
+    // A repeating alarm keeps its weekly requests.
+    func cancelSnooze(for id: String) {
+        notificationCenter.removePendingNotificationRequests(withIdentifiers: [notificationId(for: id)])
     }
 
     func removeAllDelivered() {

@@ -1,21 +1,34 @@
 ## 0.3.0
 
 - New `scheduleAtTimeOfDay()`: rings at a local time of day, once or every week on the chosen `weekdays`. The repeat runs natively, so it goes on when the app is never opened, and it keeps the local time when the time zone or daylight saving changes.
+- New `AlarmNotificationSettings.ringDuration`: an alarm that nobody stops snoozes itself after this time, for 10 minutes, and rings again until it is stopped. On iOS this works only while the app is running.
+- New `NotificationResponse.isStop`, because the `actionId` of the stop button differs between Android and iOS.
 
 ### Android
 
+- `onDidReceiveBackgroundNotificationResponse` is called when Stop or Snooze is tapped in the notification. Previously it never was, because the plugin rejected its own negative callback handle.
+- Stop and Snooze in the notification work even if the background isolate can't start, and before it does.
+- Uses Flutter's built-in Kotlin, so Flutter no longer warns about the plugin.
+- Alarms and snoozes use `AlarmManager.setAlarmClock` instead of `setExactAndAllowWhileIdle`, so Doze can't delay them. Android shows the next one in the status bar and on the lock screen.
+- `triggerNow()` replaces a snooze or booking with the same id. Previously that one rang as well.
+- `triggerNow()` reports an error when Android refuses to start the ringing, and the alarm no longer rings after the next reboot instead.
 - Alarms are booked again when the app starts. Previously a force stop dropped them until the next reboot. An alarm whose time has already passed isn't rung late by this.
 - Alarms are booked again when the exact-alarm permission is given back.
-- An alarm that was ringing when the phone restarted, or when the app was updated or killed, no longer stays `triggered`.
+- An alarm that was ringing when the phone restarted, or when the app was updated or killed, no longer stays `triggered`. It becomes `error`, or `snoozed` if it has a `ringDuration`.
 - One alarm that can't be booked after a reboot no longer stops the others from being booked.
 - `getLaunchAlarm()` ignores an alarm that is scheduled for later.
+- The `stopped` event is sent even if the alarm was deleted right after it was stopped.
 
 ### iOS
 
 - iOS 26+: a repeating alarm keeps its weekly schedule when it is snoozed.
 - iOS 26+: an alarm that the system stopped while the app wasn't running is reported as `stopped`.
+- iOS 26+: an alarm that is ringing when the app starts is reported as `triggered` at once.
 - iOS 26+: deleting or canceling an alarm while it is being scheduled removes it.
 - iOS 15-25: `delete()` stops the alarm's sound.
+- iOS 15-25: an alarm that was cut off because the app was closed is reported as `error`, not as `stopped`.
+- iOS 15-25: an alarm that starts to ring while the app is in the background is reported as `triggered`, and its sound no longer starts twice in the foreground.
+- iOS 15-25: an alarm is booked before its picture is downloaded, and the picture is added if it arrives in time. Previously a slow download could make the alarm miss its time, and an alarm that was canceled during the download still rang.
 - iOS 15-25: an alarm on several weekdays shows no picture in its notification. Each weekday uses one of the 64 notifications that iOS allows per app.
 
 ## 0.2.1

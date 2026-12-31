@@ -92,15 +92,8 @@ class AlarmRepository private constructor(context: Context) {
         )
     }
 
-    fun markSnoozed(id: String, retryCount: Int) {
-        dao.updateStatus(
-            id = id,
-            status = AlarmConstants.STATUS_SNOOZED,
-            updatedAtMs = System.currentTimeMillis(),
-            retryCount = retryCount,
-            nextRetryAtMs = null
-        )
-    }
+    // "stopped" is only for an alarm that someone has stopped.
+    fun markMissed(id: String) = markError(id, retryCount = 0, nextRetryAtMs = null)
 
     fun markError(id: String, retryCount: Int, nextRetryAtMs: Long?) {
         dao.updateStatus(

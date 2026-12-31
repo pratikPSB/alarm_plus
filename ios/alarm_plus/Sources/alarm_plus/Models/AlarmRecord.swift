@@ -39,6 +39,15 @@ struct AlarmRecord {
         self.platformMeta = platformMeta
     }
 
+    var ringDuration: TimeInterval? {
+        let settings = platformMeta["notificationSettings"] as? [String: Any]
+        guard
+            let milliseconds = (settings?["ringDurationMs"] as? NSNumber)?.doubleValue,
+            milliseconds > 0
+        else { return nil }
+        return milliseconds / 1000
+    }
+
     func toMap() -> [String: Any] {
         var map: [String: Any] = [
             "id": id,

@@ -72,6 +72,17 @@ void main() {
     );
   });
 
+  test('NotificationResponse recognizes the stop button', () {
+    bool isStop(String? actionId) =>
+        NotificationResponse.fromMap({'actionId': actionId}).isStop;
+
+    expect(isStop('com.psb.alarm_plus.action.STOP'), isTrue);
+    expect(isStop('alarm_plus_stop'), isTrue);
+    expect(isStop('com.psb.alarm_plus.action.SNOOZE'), isFalse);
+    expect(isStop('alarm_plus_snooze'), isFalse);
+    expect(isStop(null), isFalse);
+  });
+
   test('AlarmNotificationSettings round trip map', () {
     const settings = AlarmNotificationSettings(
       title: 'Test Title',
@@ -85,10 +96,17 @@ void main() {
       largeIconUrl: 'https://example.com/large.png',
       bigPictureUrl: 'https://example.com/big.jpg',
       payload: 'test_payload',
+      ringDuration: Duration(minutes: 5),
     );
 
     final map = settings.toMap();
     final parsed = AlarmNotificationSettings.fromMap(map);
+    expect(map['ringDurationMs'], 300000);
+    expect(parsed.ringDuration, const Duration(minutes: 5));
+    expect(
+      const AlarmNotificationSettings().toMap(),
+      isNot(contains('ringDurationMs')),
+    );
 
     expect(parsed.title, 'Test Title');
     expect(parsed.body, 'Test Body');

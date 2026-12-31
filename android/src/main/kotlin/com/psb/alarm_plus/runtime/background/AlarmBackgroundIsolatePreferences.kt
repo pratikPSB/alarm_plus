@@ -1,6 +1,7 @@
 package com.psb.alarm_plus.runtime.background
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.psb.alarm_plus.core.AlarmConstants
 import io.flutter.view.FlutterCallbackInformation
 
@@ -15,17 +16,14 @@ class AlarmBackgroundIsolatePreferences(private val context: Context) {
             .apply()
     }
 
-    fun getCallbackHandle(): Long? {
-        val value = prefs().getLong(AlarmConstants.PREF_BG_CALLBACK_HANDLE, -1L)
-        return if (value <= 0L) null else value
-    }
+    fun getCallbackHandle(): Long? = prefs().longOrNull(AlarmConstants.PREF_BG_CALLBACK_HANDLE)
 
-    fun lookupDispatcherHandle(): FlutterCallbackInformation? {
-        val value = prefs().getLong(AlarmConstants.PREF_BG_DISPATCHER_HANDLE, -1L)
-        if (value <= 0L) {
-            return null
-        }
-        return FlutterCallbackInformation.lookupCallbackInformation(value)
-    }
+    fun lookupDispatcherHandle(): FlutterCallbackInformation? =
+        prefs().longOrNull(AlarmConstants.PREF_BG_DISPATCHER_HANDLE)
+            ?.let(FlutterCallbackInformation::lookupCallbackInformation)
 }
+
+// A callback handle is a hash, so it can be negative.
+internal fun SharedPreferences.longOrNull(key: String): Long? =
+    if (contains(key)) getLong(key, 0) else null
 

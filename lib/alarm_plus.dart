@@ -109,8 +109,7 @@ class AlarmPlus {
 
   /// Schedules an alarm to fire at a specific time.
   ///
-  /// **Android**: Uses exact alarm scheduling
-  /// (`AlarmManager.setExactAndAllowWhileIdle`).
+  /// **Android**: Uses `AlarmManager.setAlarmClock`, which isn't delayed.
   /// Alarms persist in device database and reschedule after reboot.
   ///
   /// **iOS**: Uses `UNUserNotificationCenter` for best-effort scheduling.
@@ -189,7 +188,7 @@ class AlarmPlus {
   /// Moves alarm to "scheduled" status and reschedules for a later time.
   /// The alarm is kept in the database.
   ///
-  /// **Android**: Reschedules via `AlarmManager.setExactAndAllowWhileIdle`.
+  /// **Android**: Reschedules via `AlarmManager.setAlarmClock`.
   ///
   /// **iOS**: Updates notification trigger time and reschedules via
   /// `UNUserNotificationCenter`.

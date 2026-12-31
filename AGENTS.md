@@ -3,7 +3,7 @@
 ## Project Overview
 
 **alarm_plus** is a production-reliability-focused Flutter alarm plugin providing:
-- **Android**: Exact alarm scheduling via `AlarmManager.setExactAndAllowWhileIdle`, receiver→service chain, foreground ringing service with wake locks, full-screen intent for lock-screen display, Room persistence with boot/package/time-change reschedule
+- **Android**: Exact alarm scheduling via `AlarmManager.setAlarmClock`, receiver→service chain, foreground ringing service with wake locks, full-screen intent for lock-screen display, Room persistence with boot/package/time-change reschedule
 - **iOS**: AlarmKit system alarms on iOS 26+; best-effort local notification scheduling via `UNUserNotificationCenter` on iOS 15-25, UserDefaults persistence, notification actions (stop/snooze), no background service emulation
 
 **Design principle**: Android is reliability-first with deterministic timing guarantees; iOS is intentionally conservative and OS-compliant.
@@ -50,9 +50,19 @@ All alarm state transitions share a common **AlarmModel** serialized as Map:
 
 **Repeating alarms**: `platformMeta['timeOfDay']` holds `{hour, minute, weekdays}` (ISO weekdays, empty = once).
 `scheduledTimeUtcMs` is only the next occurrence. Android books the next one as soon as the alarm rings
-(`AlarmScheduler.bookNextOccurrence`) and writes it to Room when the alarm is stopped. iOS 26+ uses AlarmKit's weekly
+(`AlarmScheduler.bookNextRing`) and writes it to Room when the alarm is stopped. iOS 26+ uses AlarmKit's weekly
 schedule, and a snooze is a second AlarmKit alarm (`alarmKitSnoozeId`). Take `AlarmScheduler.LOCK` around every
 read-change-book sequence on Android.
+
+**Status `stopped`**: only for an alarm that someone has stopped, because host apps act on it. An alarm that was cut off or
+can't ring again becomes `error` (`AlarmRepository.markMissed`).
+
+**Automatic snooze**: `ringDurationMs` in the notification settings. Android ends the ringing in
+`AlarmRingingService.limitRinging`, and `AlarmScheduler.bookNextRing` books the next ring already when the alarm starts, so
+it survives a killed process. `markStopped` has to cancel that booking. Without exact alarms the alarm rings on, because it
+couldn't come back. iOS uses a timer (`limitRinging`), which only runs while the app does; Apple confirms that there is
+no other way (developer.apple.com/forums/thread/852856). Don't book a second AlarmKit alarm instead: the app often isn't told about a
+stop, so it would ring again after the user stopped it.
 
 ## Platform-Specific Conventions
 
@@ -72,7 +82,7 @@ read-change-book sequence on Android.
 **Persistence**: Room database (AlarmEntity) survives app kill, supports queries by ID/status.
 
 **Permissions** (from AndroidManifest.xml):
-- `SCHEDULE_EXACT_ALARM`: Request before `setExactAndAllowWhileIdle`
+- `SCHEDULE_EXACT_ALARM`: Request before `setAlarmClock`
 - `POST_NOTIFICATIONS`: Android 13+ runtime permission
 - `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_MEDIA_PLAYBACK`: Required for background playback
 - `USE_FULL_SCREEN_INTENT`: Android 14+ capability gating
@@ -346,7 +356,7 @@ if (!status.notificationsGranted) {
 
 ### Android Reliability
 
-- **Exact Alarm Guarantee**: `setExactAndAllowWhileIdle()` works even in Doze mode (API 31+)
+- **Exact Alarm Guarantee**: `setAlarmClock()` isn't delayed by Doze. `setExactAndAllowWhileIdle()` fires at most once every 9 minutes per app there
 - **Wake Lock**: RingingService holds CPU wake lock during playback
 - **Boot Reschedule**: AlarmBootReceiver reschedules all DB alarms after reboot
 - **Reboot Flags**: DB stores alarm state; rescheduler picks alarms where `isAwaitingTrigger()` is true (scheduled, snoozed, or an error with a pending retry)
@@ -401,8 +411,8 @@ Dart app should listen to `AlarmPlus.events` and handle error types.
 13. [x] Android: when audio fails to start, the `MediaPlayer` isn't released and the wake lock is held until the retry.
 14. [ ] Android: `AlarmEventDispatcher` keeps one process-wide sink, so a background engine that listens to `events` takes it from the UI.
 15. [x] Android: when a second alarm starts ringing, the first one keeps status `triggered`.
-16. [ ] iOS 15-25: `startRinging` can run twice (audio timer and `willPresent`), and the first vibration and volume timers then can't be stopped.
-17. [ ] iOS 15-25: an alarm that rings in the background through the audio timer is never marked `triggered`.
+16. [x] iOS 15-25: `startRinging` can run twice (audio timer and `willPresent`), and the first vibration and volume timers then can't be stopped.
+17. [x] iOS 15-25: an alarm that rings in the background through the audio timer is never marked `triggered`.
 18. [ ] iOS: `AlarmStore` is read and rewritten from several threads without synchronization.
 19. [x] iOS: sounds are cached by file name only, so a changed or same-named asset can play the old sound.
 20. [x] iOS: `configureActions` replaces notification categories registered by the host app.
@@ -410,9 +420,11 @@ Dart app should listen to `AlarmPlus.events` and handle error types.
 22. [ ] iOS 15-25: two alarms scheduled at the same moment can lose one's Stop and Snooze buttons, because `scheduleNotification` reads and writes the notification categories without waiting for the other.
 
 23. [ ] Android: if the ringing service can't start, a repeating alarm isn't booked again until the app is opened, the phone restarts or the clock changes.
-24. [ ] iOS 15-25: canceling or deleting an alarm while its notification image is downloading doesn't stop it. A repeating one then rings every week.
+24. [x] iOS 15-25: canceling or deleting an alarm while its notification image is downloading doesn't stop it. A repeating one then rings every week.
 25. [ ] iOS 15-25: more than 64 pending notifications are dropped by iOS without an error (a daily alarm uses 7).
 26. [ ] Android: `cancel()` at the very moment an alarm fires is ignored, and a repeating alarm goes on. `delete()` works.
+27. [ ] Android: `stop()` at the very moment the `ringDuration` ends is ignored, and the alarm rings again after its snooze. The notification's Stop button works.
+28. [ ] Android: `VolumeSettings.volume` lowers both the system volume and the player, so 0.5 sounds quieter than half.
 
 ## File Structure Reference
 

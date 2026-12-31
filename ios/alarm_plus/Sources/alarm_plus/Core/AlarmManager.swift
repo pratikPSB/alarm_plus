@@ -12,6 +12,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     private let notificationService: NotificationService
     private let audioService: AudioService
     private let assetResolver: AssetResolver
+    private var ringTimers: [String: Timer] = [:]
 
     var eventSink: FlutterEventSink?
     var methodChannel: FlutterMethodChannel?
@@ -47,19 +48,19 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         settings: [String: Any]?,
         result: @escaping FlutterResult
     ) {
-        let nowMs = currentTimeMillis()
+        // AlarmKit rejects a fire date in the past. One second remains effectively
+        // immediate while giving the system time to register the alarm.
+        let fireDate = Date().addingTimeInterval(1)
         let id = (data["id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             ?? "trigger_\(UUID().uuidString)"
         let record = makeRecord(
             id: id,
-            scheduledTimeUtcMs: nowMs,
+            scheduledTimeUtcMs: millis(from: fireDate),
             payloadJson: jsonString(data),
             settings: settings
         )
 
-        // AlarmKit rejects a fire date in the past. One second remains effectively
-        // immediate while giving the system time to register the alarm.
-        schedule(record: record, fireDate: Date().addingTimeInterval(1), result: result)
+        schedule(record: record, fireDate: fireDate, result: result)
     }
 
     func schedule(args: [String: Any], result: @escaping FlutterResult) {
@@ -163,6 +164,10 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         audioService.stopRinging()
         notificationService.removeAllDelivered()
         if !usesAlarmKit {
+            for record in ringingRecords {
+                audioService.cancelAudioTimer(id: record.id)
+                notificationService.cancelSnooze(for: record.id)
+            }
             ringingRecords
                 .compactMap { allRecords[$0.id] }
                 .filter { $0.status == "scheduled" }
@@ -231,13 +236,14 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     func getAll(result: @escaping FlutterResult) {
 #if canImport(AlarmKit)
         if #available(iOS 26.0, *), let alarms = try? AlarmKit.AlarmManager.shared.alarms {
+            alarms.forEach(syncAlarmKitState)
             markFinishedAlarms(in: alarms)
         }
 #endif
         if !usesAlarmKit {
             for var record in store.loadAll().values
             where record.status == "triggered" && !audioService.isRinging(id: record.id) {
-                record.status = "stopped"
+                record.status = "error"
                 store.upsertRecord(withNextOccurrence(record))
             }
         }
@@ -327,7 +333,13 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     // MARK: - NotificationServiceDelegate
 
     func onAlarmTriggered(id: String) {
-        guard var record = store.getRecord(for: id) else { return }
+        guard var record = store.getRecord(for: id), record.status != "canceled" else { return }
+        // Both the notification and the audio timer report the alarm.
+        if record.status == "triggered" && audioService.isRinging(id: id) { return }
+        if let otherId = audioService.ringingId, otherId != id,
+           store.getRecord(for: otherId)?.ringDuration != nil {
+            finishUnanswered(id: otherId)
+        }
         let now = currentTimeMillis()
         let drift = now - record.scheduledTimeUtcMs
 
@@ -339,6 +351,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         emitEvent(AlarmEvent(type: "triggered", id: id, alarm: record, meta: ["driftMs": drift]))
 
         audioService.startRinging(record: record)
+        limitRinging(record)
     }
 
     func onNotificationResponse(alarmId: String, actionId: String?, payload: String?, type: Int) {
@@ -435,8 +448,47 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     private func scheduleAudioTimer(for record: AlarmRecord) {
         let fireDate = Date(timeIntervalSince1970: TimeInterval(record.scheduledTimeUtcMs) / 1000)
         audioService.scheduleAudioTimer(id: record.id, fireDate: fireDate) { [weak self] in
-            self?.audioService.startRinging(record: record)
+            self?.onAlarmTriggered(id: record.id)
         }
+    }
+
+    private func limitRinging(_ record: AlarmRecord) {
+        runOnMain { [weak self] in
+            guard let self else { return }
+            self.ringTimers.removeValue(forKey: record.id)?.invalidate()
+            guard let duration = record.ringDuration else { return }
+            self.ringTimers[record.id] = Timer.scheduledTimer(
+                withTimeInterval: duration,
+                repeats: false
+            ) { [weak self] _ in
+                self?.ringTimers.removeValue(forKey: record.id)
+                self?.finishUnanswered(id: record.id)
+            }
+        }
+    }
+
+    private func finishUnanswered(id: String) {
+        guard isRinging(id: id) else { return }
+        // The app may have scheduled or canceled the same id again while it was ringing.
+        if store.getRecord(for: id)?.status == "triggered" {
+            snooze(id: id, minutes: AlarmConstants.defaultSnoozeMinutes, result: { _ in })
+        } else {
+            audioService.stopRinging(id: id)
+        }
+    }
+
+    private func isRinging(id: String) -> Bool {
+#if canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            guard
+                let record = store.getRecord(for: id),
+                let alarms = try? AlarmKit.AlarmManager.shared.alarms
+            else { return false }
+            let alarmIDs = alarmKitIDs(for: record)
+            return alarms.contains { $0.state == .alerting && alarmIDs.contains($0.id) }
+        }
+#endif
+        return audioService.isRinging(id: id)
     }
 
     private func withNextOccurrence(_ record: AlarmRecord) -> AlarmRecord {
@@ -673,6 +725,7 @@ final class PluginAlarmManager: NotificationServiceDelegate {
             record.lastDriftMs = drift
             store.upsertRecord(record)
             store.setLaunchAlarmId(record.id)
+            limitRinging(record)
             emitEvent(
                 AlarmEvent(
                     type: "triggered",

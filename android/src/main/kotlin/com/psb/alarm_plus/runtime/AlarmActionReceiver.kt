@@ -34,8 +34,6 @@ class AlarmActionReceiver : BroadcastReceiver() {
 
                 Handler(Looper.getMainLooper()).post {
                     try {
-                        AlarmBackgroundActionDispatcher.dispatch(context, callbackMap)
-
                         val serviceIntent = Intent(context, AlarmRingingService::class.java).apply {
                             this.action = action
                             putExtra(AlarmConstants.EXTRA_ALARM_ID, alarmId)
@@ -51,6 +49,11 @@ class AlarmActionReceiver : BroadcastReceiver() {
                             "action",
                             "Action received action=$action id=$alarmId"
                         )
+                    } catch (e: Throwable) {
+                        AlarmLog.e("action", "Failed to start the service", e)
+                    }
+                    try {
+                        AlarmBackgroundActionDispatcher.dispatch(context, callbackMap)
                     } catch (e: Throwable) {
                         AlarmLog.e("action", "Failed to dispatch action", e)
                     } finally {
