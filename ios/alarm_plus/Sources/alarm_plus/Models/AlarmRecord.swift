@@ -48,6 +48,14 @@ struct AlarmRecord {
         return milliseconds / 1000
     }
 
+    var snoozeMinutes: Int {
+        let settings = platformMeta["notificationSettings"] as? [String: Any]
+        guard let milliseconds = (settings?["snoozeDurationMs"] as? NSNumber)?.intValue else {
+            return AlarmConstants.defaultSnoozeMinutes
+        }
+        return max(milliseconds / 60_000, 1)
+    }
+
     func toMap() -> [String: Any] {
         var map: [String: Any] = [
             "id": id,

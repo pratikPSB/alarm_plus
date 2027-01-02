@@ -373,7 +373,8 @@ final class PluginAlarmManager: NotificationServiceDelegate {
         if actionId == AlarmConstants.actionStopId {
             stop(result: { _ in })
         } else if actionId == AlarmConstants.actionSnoozeId {
-            snooze(id: alarmId, minutes: AlarmConstants.defaultSnoozeMinutes, result: { _ in })
+            let minutes = store.getRecord(for: alarmId)?.snoozeMinutes
+            snooze(id: alarmId, minutes: minutes ?? AlarmConstants.defaultSnoozeMinutes, result: { _ in })
         }
     }
 
@@ -470,8 +471,8 @@ final class PluginAlarmManager: NotificationServiceDelegate {
     private func finishUnanswered(id: String) {
         guard isRinging(id: id) else { return }
         // The app may have scheduled or canceled the same id again while it was ringing.
-        if store.getRecord(for: id)?.status == "triggered" {
-            snooze(id: id, minutes: AlarmConstants.defaultSnoozeMinutes, result: { _ in })
+        if let record = store.getRecord(for: id), record.status == "triggered" {
+            snooze(id: id, minutes: record.snoozeMinutes, result: { _ in })
         } else {
             audioService.stopRinging(id: id)
         }

@@ -71,6 +71,31 @@ void main() {
     },
   );
 
+  test('startPreview sends the settings and reports a refusal', () async {
+    MethodCall? capturedCall;
+    bool? answer = true;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (methodCall) async {
+          capturedCall = methodCall;
+          return answer;
+        });
+    Future<bool> start() => platform.startPreview(
+      duration: const Duration(seconds: 10),
+      notificationSettings: const AlarmNotificationSettings(soundAsset: 'a'),
+    );
+
+    expect(await start(), isTrue);
+    expect(capturedCall?.method, 'startPreview');
+    final arguments = capturedCall?.arguments as Map;
+    expect(arguments['durationMs'], 10000);
+    expect((arguments['notificationSettings'] as Map)['soundAsset'], 'a');
+
+    answer = false;
+    expect(await start(), isFalse);
+    answer = null;
+    expect(await start(), isFalse);
+  });
+
   test('permission status maps response', () async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (methodCall) async {

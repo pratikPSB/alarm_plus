@@ -16,6 +16,7 @@ import com.psb.alarm_plus.core.AlarmTimeOfDay
 import com.psb.alarm_plus.core.PermissionSettingsFlow
 import com.psb.alarm_plus.data.AlarmEntity
 import com.psb.alarm_plus.data.AlarmRepository
+import com.psb.alarm_plus.runtime.AlarmPreview
 import com.psb.alarm_plus.runtime.AlarmRingingService
 import com.psb.alarm_plus.runtime.background.AlarmBackgroundIsolatePreferences
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -61,6 +62,7 @@ class AlarmPlusPlugin :
         channel.setMethodCallHandler(this)
         eventChannel.setStreamHandler(this)
         executor.execute(::restoreWaitingAlarms)
+        executor.execute { AlarmPreview.restoreSystemVolume(appContext) }
     }
 
     // Android drops exact alarms when the app is force-stopped.
@@ -210,6 +212,17 @@ class AlarmPlusPlugin :
                     putExtra(AlarmConstants.EXTRA_SNOOZE_MINUTES, minutes)
                 }
                 ContextCompat.startForegroundService(appContext, intent)
+                null
+            }
+            "startPreview" -> runAsync(result) {
+                AlarmPreview.start(
+                    context = appContext,
+                    settings = call.argument<Map<String, Any?>>("notificationSettings"),
+                    durationMs = call.requiredLong("durationMs")
+                )
+            }
+            "stopPreview" -> runAsync(result) {
+                AlarmPreview.stop()
                 null
             }
             "getAll" -> runAsync(result) {

@@ -120,6 +120,24 @@ class MethodChannelAlarmPlus extends AlarmPlusPlatform {
   }
 
   @override
+  Future<bool> startPreview({
+    required Duration duration,
+    AlarmNotificationSettings? notificationSettings,
+  }) async {
+    final hasStarted = await methodChannel.invokeMethod<bool>('startPreview', {
+      'durationMs': duration.inMilliseconds,
+      if (notificationSettings != null)
+        'notificationSettings': notificationSettings.toMap(),
+    });
+    return hasStarted ?? false;
+  }
+
+  @override
+  Future<void> stopPreview() {
+    return methodChannel.invokeMethod<void>('stopPreview');
+  }
+
+  @override
   Future<List<AlarmModel>> getAll() async {
     final items =
         await methodChannel.invokeMethod<List<dynamic>>('getAll') ??

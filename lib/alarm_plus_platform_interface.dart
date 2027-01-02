@@ -97,6 +97,19 @@ abstract class AlarmPlusPlatform extends PlatformInterface {
     throw UnimplementedError('snooze() has not been implemented.');
   }
 
+  /// Plays the sound and vibration of [notificationSettings] for a while.
+  Future<bool> startPreview({
+    required Duration duration,
+    AlarmNotificationSettings? notificationSettings,
+  }) {
+    throw UnimplementedError('startPreview() has not been implemented.');
+  }
+
+  /// Ends the preview.
+  Future<void> stopPreview() {
+    throw UnimplementedError('stopPreview() has not been implemented.');
+  }
+
   /// Retrieves all scheduled alarms.
   Future<List<AlarmModel>> getAll() {
     throw UnimplementedError('getAll() has not been implemented.');

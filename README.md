@@ -18,6 +18,7 @@ It uses `MethodChannel` + `EventChannel` and does **not** depend on `flutter_loc
   - `delete`
   - `stop`
   - `snooze`
+  - `startPreview` / `stopPreview` (Android)
   - `getAll`
 - Helper APIs:
   - `events` stream: `triggered | stopped | snoozed | error | permissionChanged`
@@ -27,7 +28,7 @@ It uses `MethodChannel` + `EventChannel` and does **not** depend on `flutter_loc
 - Android Room persistence + reboot/package-replace reschedule.
 - Android notification actions (`STOP`, `SNOOZE`) work via receivers/service.
 - **Automatic snooze**: with `ringDuration`, an alarm that nobody stops snoozes itself and rings again, see [Automatic snooze](#automatic-snooze).
-- **UI & Sound Customization** via `AlarmNotificationSettings`: title, body, button texts, icon, pictures and a sound from your Flutter assets. On iOS 26+ the system draws the alarm, so only `title`, `soundAsset` and `ringDuration` are used there. iOS 15-25 uses everything except `icon`.
+- **UI & Sound Customization** via `AlarmNotificationSettings`: title, body, button texts, icon, pictures and a sound from your Flutter assets. On iOS 26+ the system draws the alarm, so only `title`, `soundAsset`, `ringDuration` and `snoozeDuration` are used there. iOS 15-25 uses everything except `icon`.
 - **URL-based Images**: Load notification large icons and big pictures from HTTP/HTTPS URLs on Android and iOS 15-25. A slow download never delays the alarm.
 - **Vibration & Volume Customization**:
   - Android and iOS 15-25: set custom volume levels, fades, vibration presets, and continuous vibration.
@@ -310,12 +311,24 @@ await AlarmPlus.schedule(
 );
 ```
 
-If nobody reacts for 5 minutes, the alarm snoozes for 10 minutes and rings again. This goes on until someone stops it. Without a `ringDuration` it rings until someone reacts.
+If nobody reacts for 5 minutes, the alarm snoozes for 10 minutes and rings again. This goes on until someone stops it. Without a `ringDuration` it rings until someone reacts. Set `snoozeDuration` for another pause; the snooze button in the notification uses it too.
 
 - **Android**: the next ring is booked as soon as the alarm starts, so it also comes if the app is killed while it rings. Without the exact-alarm permission it can't be booked, and the alarm rings on. If a second alarm starts to ring, the first one snoozes.
 - **iOS**: works only while the app is running. iOS has no way to end an alarm of an app that is suspended or closed, so there it rings until the user stops it.
 
 Your app gets a `snoozed` event, for example to close its ring screen.
+
+### Preview (Android)
+
+```dart
+final hasStarted = await AlarmPlus.startPreview(
+  duration: const Duration(seconds: 10),
+  notificationSettings: settings, // the ones of your alarm
+);
+await AlarmPlus.stopPreview(); // to end it earlier
+```
+
+Plays the sound, volume and vibration for a settings screen, without an alarm or a notification. It doesn't start while an alarm is ringing, and a real alarm ends it. Call `stopPreview()` when your app goes to the background.
 
 ### Alarm at a time of day
 
@@ -399,7 +412,7 @@ await AlarmPlus.delete('wake_up');
 
 ### Background Notification Responses
 
-**On Android**, when users tap stop/snooze on an alarm notification **while the app is in the background or killed**, the callback function runs in a **separate Dart isolate**. The buttons work without it. The snooze button waits 10 minutes; use `snooze()` for another time.
+**On Android**, when users tap stop/snooze on an alarm notification **while the app is in the background or killed**, the callback function runs in a **separate Dart isolate**. The buttons work without it. The snooze button waits for the alarm's `snoozeDuration`, or 10 minutes.
 
 **On iOS 15-25** there is no background isolate: `onDidReceiveNotificationResponse` gets the response, after the next start if the app wasn't running. **On iOS 26+** neither callback is called, so listen to `events` instead.
 

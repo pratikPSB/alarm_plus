@@ -92,7 +92,7 @@ class AlarmScheduler(private val context: Context) {
         atMs: Long,
         alarm: AlarmEntity,
         repository: AlarmRepository,
-        minutes: Int = AlarmConstants.DEFAULT_SNOOZE_MINUTES
+        minutes: Int = alarm.snoozeMinutes()
     ): AlarmEntity =
         repository.upsertScheduled(
             id = alarm.id,
@@ -208,10 +208,15 @@ internal fun AlarmEntity.notificationSettings(): Map<String, Any?>? =
 internal fun AlarmEntity.ringDurationMs(): Long? =
     (notificationSettings()?.get("ringDurationMs") as? Number)?.toLong()?.takeIf { it > 0 }
 
+internal fun AlarmEntity.snoozeMinutes(): Int =
+    (notificationSettings()?.get("snoozeDurationMs") as? Number)
+        ?.let { (it.toLong() / 60_000).toInt().coerceAtLeast(1) }
+        ?: AlarmConstants.DEFAULT_SNOOZE_MINUTES
+
 internal fun AlarmEntity.autoSnoozeAtMs(): Long? {
     val ringDurationMs = ringDurationMs() ?: return null
     val triggeredAtMs = lastTriggeredAtMs ?: return null
-    return triggeredAtMs + ringDurationMs + AlarmConstants.DEFAULT_SNOOZE_MINUTES * 60_000L
+    return triggeredAtMs + ringDurationMs + snoozeMinutes() * 60_000L
 }
 
 internal fun AlarmEntity.nextOccurrenceAtMs(

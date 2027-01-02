@@ -47,6 +47,7 @@ class AlarmNotificationSettings {
     this.bigPictureUrl,
     this.payload,
     this.ringDuration,
+    this.snoozeDuration,
     this.vibrationSettings = const VibrationSettings(),
     this.volumeSettings = const VolumeSettings(),
   });
@@ -67,6 +68,9 @@ class AlarmNotificationSettings {
       payload: map['payload']?.toString(),
       ringDuration: map['ringDurationMs'] != null
           ? Duration(milliseconds: (map['ringDurationMs'] as num).toInt())
+          : null,
+      snoozeDuration: map['snoozeDurationMs'] != null
+          ? Duration(milliseconds: (map['snoozeDurationMs'] as num).toInt())
           : null,
       vibrationSettings: map['vibrationSettings'] != null
           ? VibrationSettings.fromMap(
@@ -154,13 +158,20 @@ class AlarmNotificationSettings {
 
   /// How long the alarm rings if nobody reacts.
   ///
-  /// After that it snoozes for 10 minutes and rings again, until it is stopped.
+  /// After that it snoozes for [snoozeDuration] and rings again, until it is
+  /// stopped.
   /// If null, it rings until someone reacts.
   /// - **Android**: Needs the exact-alarm permission; without it, the alarm
   ///   rings on
   /// - **iOS**: Works only while the app is running. No app can end an alarm
   ///   of the system while it is suspended or closed
   final Duration? ringDuration;
+
+  /// How long the alarm waits when it snoozes itself after [ringDuration], and
+  /// when the snooze button of its notification is tapped.
+  ///
+  /// Whole minutes, at least one. If null, it waits for 10 minutes.
+  final Duration? snoozeDuration;
 
   /// Configuration for vibration pattern and behavior.
   final VibrationSettings vibrationSettings;
@@ -185,6 +196,8 @@ class AlarmNotificationSettings {
       if (bigPictureUrl != null) 'bigPictureUrl': bigPictureUrl,
       if (payload != null) 'payload': payload,
       if (ringDuration != null) 'ringDurationMs': ringDuration!.inMilliseconds,
+      if (snoozeDuration != null)
+        'snoozeDurationMs': snoozeDuration!.inMilliseconds,
       'vibrationSettings': vibrationSettings.toMap(),
       'volumeSettings': volumeSettings.toMap(),
     };

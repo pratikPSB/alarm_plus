@@ -5,23 +5,15 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
-import android.media.AudioAttributes
-import android.media.AudioManager
-import android.media.MediaPlayer
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.edit
@@ -37,6 +29,7 @@ import com.psb.alarm_plus.core.AlarmLog
 import com.psb.alarm_plus.core.AlarmScheduler
 import com.psb.alarm_plus.core.notificationSettings
 import com.psb.alarm_plus.core.ringDurationMs
+import com.psb.alarm_plus.core.snoozeMinutes
 import com.psb.alarm_plus.data.AlarmRepository
 import com.psb.alarm_plus.core.AlarmJson
 import com.psb.alarm_plus.data.AlarmEntity
@@ -48,20 +41,15 @@ class AlarmRingingService : Service() {
     private lateinit var repository: AlarmRepository
     private lateinit var scheduler: AlarmScheduler
     private lateinit var notificationManager: NotificationManager
-    private lateinit var audioManager: AudioManager
+    private lateinit var player: AlarmPlayer
     private val flutterLoader = FlutterInjector.instance().flutterLoader()
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val imageExecutor: ExecutorService = Executors.newCachedThreadPool()
-    private var mediaPlayer: MediaPlayer? = null
-    private var vibrator: Vibrator? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var activeAlarmId: String? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var volumeEnforcementRunnable: Runnable? = null
-    private var originalSystemVolume: Int = -1
-    private var targetVolume: Float = 1.0f
 
     override fun onCreate() {
         super.onCreate()
@@ -70,7 +58,7 @@ class AlarmRingingService : Service() {
         scheduler = AlarmScheduler(applicationContext)
         notificationManager =
             getSystemService(NOTIFICATION_SERVICE) as NotificationManager
-        audioManager = getSystemService(AUDIO_SERVICE) as AudioManager
+        player = AlarmPlayer(applicationContext)
         flutterLoader.startInitialization(applicationContext)
         ensureNotificationChannel()
     }
@@ -146,7 +134,7 @@ class AlarmRingingService : Service() {
             alarm.retryCount
         )
 
-        val replacedAlarmId = activeAlarmId?.takeIf { it != alarm.id && mediaPlayer != null }
+        val replacedAlarmId = activeAlarmId?.takeIf { it != alarm.id && player.sound != null }
         replacedAlarmId?.let { id -> bookSafely(alarm) { finishUnanswered(id) } }
 
         repository.markTriggered(
@@ -190,10 +178,10 @@ class AlarmRingingService : Service() {
 
     private fun limitRinging(alarm: AlarmEntity, startId: Int) {
         val ringDurationMs = alarm.ringDurationMs() ?: return
-        val player = mediaPlayer
+        val sound = player.sound
         mainHandler.postDelayed({
             runLocked("auto_snooze", alarm.id) {
-                if (mediaPlayer !== player) return@runLocked
+                if (player.sound !== sound) return@runLocked
                 if (!scheduler.canScheduleExactAlarms()) {
                     AlarmLog.w("service", "Rings on, exact alarms are off id=${alarm.id}")
                     return@runLocked
@@ -208,10 +196,10 @@ class AlarmRingingService : Service() {
         val alarm = repository.getById(id)
         val hasRingDuration = alarm?.ringDurationMs() != null
         if (hasRingDuration &&
-            alarm?.status == AlarmConstants.STATUS_TRIGGERED &&
+            alarm.status == AlarmConstants.STATUS_TRIGGERED &&
             scheduler.canScheduleExactAlarms()
         ) {
-            snooze(alarm, AlarmConstants.DEFAULT_SNOOZE_MINUTES)
+            snooze(alarm, alarm.snoozeMinutes())
         } else {
             markStopped(id, isMissed = hasRingDuration)
         }
@@ -346,188 +334,16 @@ class AlarmRingingService : Service() {
     }
 
     private fun startAlarmAudio(alarm: AlarmEntity) {
+        AlarmPreview.stop()
         stopPlayback()
+        AlarmPlayer.restoreSystemVolume(applicationContext)
         acquireWakeLock(alarm.ringDurationMs() ?: 0)
-
-        val settings = alarm.notificationSettings()
-        val soundAsset = settings?.get("soundAsset") as? String
-        
-        @Suppress("UNCHECKED_CAST")
-        val volumeSettings = settings?.get("volumeSettings") as? Map<String, Any?>
-        @Suppress("UNCHECKED_CAST")
-        val vibrationSettings = settings?.get("vibrationSettings") as? Map<String, Any?>
-
-        val defaultUri =
-            RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-
-        val player = MediaPlayer()
-        mediaPlayer = player
-        player.apply {
-            setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-            )
-            isLooping = true
-
-            var sourceSet = false
-            if (!soundAsset.isNullOrEmpty()) {
-                try {
-                    val assetKey = flutterLoader.getLookupKeyForAsset(soundAsset)
-                    applicationContext.assets.openFd(assetKey).use { fd ->
-                        setDataSource(fd.fileDescriptor, fd.startOffset, fd.length)
-                    }
-                    sourceSet = true
-                } catch (e: Exception) {
-                    AlarmLog.e("service", "Failed to load custom sound, falling back to default", e)
-                }
-            }
-
-            if (!sourceSet) {
-                setDataSource(applicationContext, defaultUri)
-            }
-
-            prepare()
-        }
-
-        applyVolumeSettings(volumeSettings)
-        applyVibrationSettings(vibrationSettings)
-        
-        player.start()
-    }
-
-    private fun applyVolumeSettings(settings: Map<String, Any?>?) {
-        val player = mediaPlayer ?: return
-        
-        val vol = (settings?.get("volume") as? Number)?.toFloat()
-        val fadeDurationMs = (settings?.get("fadeDurationMs") as? Number)?.toLong()
-        @Suppress("UNCHECKED_CAST")
-        val fadeSteps = settings?.get("fadeSteps") as? List<Map<String, Any?>>
-        val volumeEnforced = settings?.get("volumeEnforced") as? Boolean ?: false
-
-        targetVolume = vol ?: 1.0f
-
-        if (vol != null) {
-            originalSystemVolume = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-            val targetSystemVol = (vol * maxVol).toInt()
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetSystemVol, 0)
-        }
-
-        if (fadeSteps != null && fadeSteps.isNotEmpty()) {
-            player.setVolume(0f, 0f)
-            fadeSteps.sortedBy { (it["atMs"] as? Number)?.toLong() ?: 0L }.forEach { step ->
-                val stepVol = (step["volume"] as? Number)?.toFloat() ?: 1.0f
-                val atMs = (step["atMs"] as? Number)?.toLong() ?: 0L
-                mainHandler.postDelayed({
-                    mediaPlayer?.setVolume(stepVol, stepVol)
-                }, atMs)
-            }
-        } else if (fadeDurationMs != null && fadeDurationMs > 0) {
-            player.setVolume(0f, 0f)
-            val startTime = System.currentTimeMillis()
-            val fadeRunnable = object : Runnable {
-                override fun run() {
-                    val currentMillis = System.currentTimeMillis() - startTime
-                    if (currentMillis < fadeDurationMs) {
-                        val currentVol = (currentMillis.toFloat() / fadeDurationMs) * targetVolume
-                        mediaPlayer?.setVolume(currentVol, currentVol)
-                        mainHandler.postDelayed(this, 50)
-                    } else {
-                        mediaPlayer?.setVolume(targetVolume, targetVolume)
-                    }
-                }
-            }
-            mainHandler.post(fadeRunnable)
-        } else {
-            player.setVolume(targetVolume, targetVolume)
-        }
-
-        if (volumeEnforced) {
-            val enforceRunnable = object : Runnable {
-                override fun run() {
-                    val currentVol = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
-                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
-                    val targetSystemVol = (targetVolume * maxVol).toInt()
-                    if (currentVol != targetSystemVol) {
-                        audioManager.setStreamVolume(AudioManager.STREAM_ALARM, targetSystemVol, 0)
-                    }
-                    mainHandler.postDelayed(this, 1000)
-                }
-            }
-            volumeEnforcementRunnable = enforceRunnable
-            mainHandler.post(enforceRunnable)
-        }
-    }
-
-    private fun applyVibrationSettings(settings: Map<String, Any?>?) {
-        val enabled = settings?.get("enabled") as? Boolean ?: true
-        if (!enabled) return
-
-        val preset = settings?.get("preset") as? String ?: "medium"
-        val continuous = settings?.get("continuous") as? Boolean ?: true
-        @Suppress("UNCHECKED_CAST")
-        val customPattern = settings?.get("customPattern") as? List<Number>
-
-        val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vibratorManager = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
-            vibratorManager.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            getSystemService(VIBRATOR_SERVICE) as Vibrator
-        }
-        vibrator = v
-
-        val pattern = when (preset) {
-            "custom" -> {
-                if (customPattern != null && customPattern.isNotEmpty()) {
-                    customPattern.map { it.toLong() }.toLongArray()
-                } else {
-                    longArrayOf(0, 500, 500, 500) // fallback to medium
-                }
-            }
-            "strong" -> longArrayOf(0, 1000, 200, 1000)
-            "light" -> longArrayOf(0, 200, 500, 200)
-            "heartbeat" -> longArrayOf(0, 100, 100, 100, 500, 100, 100, 100)
-            else -> longArrayOf(0, 500, 500, 500) // medium
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val effect = VibrationEffect.createWaveform(pattern, if (continuous) 0 else -1)
-            v.vibrate(effect)
-        } else {
-            @Suppress("DEPRECATION")
-            v.vibrate(pattern, if (continuous) 0 else -1)
-        }
+        player.start(alarm.notificationSettings())
     }
 
     private fun stopPlayback() {
         mainHandler.removeCallbacksAndMessages(null)
-        volumeEnforcementRunnable = null
-        
-        if (originalSystemVolume != -1) {
-            audioManager.setStreamVolume(AudioManager.STREAM_ALARM, originalSystemVolume, 0)
-            originalSystemVolume = -1
-        }
-
-        try {
-            mediaPlayer?.stop()
-        } catch (_: Throwable) {
-        }
-        try {
-            mediaPlayer?.release()
-        } catch (_: Throwable) {
-        }
-        mediaPlayer = null
-
-        try {
-            vibrator?.cancel()
-        } catch (_: Throwable) {
-        }
-        vibrator = null
-
+        player.stop()
         activeAlarmId = null
         releaseWakeLock()
     }
@@ -692,7 +508,10 @@ class AlarmRingingService : Service() {
         val snoozeIntent = Intent(this, AlarmActionReceiver::class.java).apply {
             action = AlarmConstants.ACTION_SNOOZE
             putExtra(AlarmConstants.EXTRA_ALARM_ID, alarmId)
-            putExtra(AlarmConstants.EXTRA_SNOOZE_MINUTES, AlarmConstants.DEFAULT_SNOOZE_MINUTES)
+            putExtra(
+                AlarmConstants.EXTRA_SNOOZE_MINUTES,
+                alarm?.snoozeMinutes() ?: AlarmConstants.DEFAULT_SNOOZE_MINUTES
+            )
             putExtra(AlarmConstants.EXTRA_ACTION_ID, AlarmConstants.ACTION_SNOOZE)
             putExtra(
                 AlarmConstants.EXTRA_NOTIFICATION_RESPONSE_TYPE,
@@ -758,9 +577,11 @@ class AlarmRingingService : Service() {
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             setBypassDnd(true)
             setSound(null, null)
-            enableVibration(true)
+            enableVibration(false)
         }
         notificationManager.createNotificationChannel(channel)
+        // It always vibrated, and an existing channel can't be changed.
+        notificationManager.deleteNotificationChannel(AlarmConstants.OLD_NOTIFICATION_CHANNEL_ID)
     }
 
     private fun setLaunchAlarmId(id: String) {
@@ -812,8 +633,8 @@ class AlarmRingingService : Service() {
     }
 
     override fun onDestroy() {
-        isRunning = false
         stopPlayback()
+        isRunning = false
         executor.shutdownNow()
         imageExecutor.shutdownNow()
         super.onDestroy()

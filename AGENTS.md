@@ -57,7 +57,7 @@ read-change-book sequence on Android.
 **Status `stopped`**: only for an alarm that someone has stopped, because host apps act on it. An alarm that was cut off or
 can't ring again becomes `error` (`AlarmRepository.markMissed`).
 
-**Automatic snooze**: `ringDurationMs` in the notification settings. Android ends the ringing in
+**Automatic snooze**: `ringDurationMs` and `snoozeDurationMs` in the notification settings. Android ends the ringing in
 `AlarmRingingService.limitRinging`, and `AlarmScheduler.bookNextRing` books the next ring already when the alarm starts, so
 it survives a killed process. `markStopped` has to cancel that booking. Without exact alarms the alarm rings on, because it
 couldn't come back. iOS uses a timer (`limitRinging`), which only runs while the app does; Apple confirms that there is
@@ -424,7 +424,7 @@ Dart app should listen to `AlarmPlus.events` and handle error types.
 25. [ ] iOS 15-25: more than 64 pending notifications are dropped by iOS without an error (a daily alarm uses 7).
 26. [ ] Android: `cancel()` at the very moment an alarm fires is ignored, and a repeating alarm goes on. `delete()` works.
 27. [ ] Android: `stop()` at the very moment the `ringDuration` ends is ignored, and the alarm rings again after its snooze. The notification's Stop button works.
-28. [ ] Android: `VolumeSettings.volume` lowers both the system volume and the player, so 0.5 sounds quieter than half.
+28. [x] Android: `VolumeSettings.volume` lowered both the system volume and the player, so 0.5 sounded quieter than half.
 
 ## File Structure Reference
 
@@ -457,6 +457,8 @@ android/src/main/kotlin/com/psb/alarm_plus/
   ├─ runtime/                              # Runtime components & broadcast receivers
   │   ├─ AlarmTriggerReceiver.kt           # Receives exact alarm broadcasts
   │   ├─ AlarmRingingService.kt            # Foreground service for audio playback
+  │   ├─ AlarmPlayer.kt                    # Sound, volume and vibration
+  │   ├─ AlarmPreview.kt                   # Plays an alarm's settings without an alarm
   │   ├─ AlarmActionReceiver.kt            # Handles stop/snooze notification actions
   │   ├─ AlarmBootReceiver.kt              # Reschedules on boot/time-change
   │   └─ background/                       # Background isolate & callback handling

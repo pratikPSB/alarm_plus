@@ -247,6 +247,24 @@ class AlarmPlus {
     return AlarmPlusPlatform.instance.stop();
   }
 
+  /// Plays [notificationSettings] without an alarm (Android only).
+  ///
+  /// Returns false while an alarm is ringing.
+  static Future<bool> startPreview({
+    required Duration duration,
+    AlarmNotificationSettings? notificationSettings,
+  }) {
+    return AlarmPlusPlatform.instance.startPreview(
+      duration: duration,
+      notificationSettings: notificationSettings,
+    );
+  }
+
+  /// Ends a preview that [startPreview] has started.
+  static Future<void> stopPreview() {
+    return AlarmPlusPlatform.instance.stopPreview();
+  }
+
   /// Reschedules a triggered alarm to fire again after [minutes].
   ///
   /// User-triggered snooze action. Alarm status changes to "snoozed",

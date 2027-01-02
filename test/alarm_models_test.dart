@@ -97,12 +97,15 @@ void main() {
       bigPictureUrl: 'https://example.com/big.jpg',
       payload: 'test_payload',
       ringDuration: Duration(minutes: 5),
+      snoozeDuration: Duration(minutes: 15),
     );
 
     final map = settings.toMap();
     final parsed = AlarmNotificationSettings.fromMap(map);
     expect(map['ringDurationMs'], 300000);
     expect(parsed.ringDuration, const Duration(minutes: 5));
+    expect(map['snoozeDurationMs'], 900000);
+    expect(parsed.snoozeDuration, const Duration(minutes: 15));
     expect(
       const AlarmNotificationSettings().toMap(),
       isNot(contains('ringDurationMs')),

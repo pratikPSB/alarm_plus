@@ -39,7 +39,8 @@ object AlarmConstants {
     const val PREF_BG_CALLBACK_HANDLE = "bg_callback_handle"
     const val PREF_PENDING_NOTIFICATION_RESPONSE = "pending_notification_response"
 
-    const val NOTIFICATION_CHANNEL_ID = "alarm_plus_alarm_channel"
+    const val NOTIFICATION_CHANNEL_ID = "alarm_plus_ringing"
+    const val OLD_NOTIFICATION_CHANNEL_ID = "alarm_plus_alarm_channel"
     const val NOTIFICATION_CHANNEL_NAME = "Alarm Plus"
     const val NOTIFICATION_CHANNEL_DESC = "Alarm notifications and controls"
 

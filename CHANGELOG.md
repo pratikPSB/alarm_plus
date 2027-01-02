@@ -1,11 +1,17 @@
 ## 0.3.0
 
 - New `scheduleAtTimeOfDay()`: rings at a local time of day, once or every week on the chosen `weekdays`. The repeat runs natively, so it goes on when the app is never opened, and it keeps the local time when the time zone or daylight saving changes.
-- New `AlarmNotificationSettings.ringDuration`: an alarm that nobody stops snoozes itself after this time, for 10 minutes, and rings again until it is stopped. On iOS this works only while the app is running.
+- New `AlarmNotificationSettings.ringDuration`: an alarm that nobody stops snoozes itself after this time and rings again until it is stopped. On iOS this works only while the app is running.
+- New `AlarmNotificationSettings.snoozeDuration`: how long an alarm waits after its `ringDuration`, or when the snooze button of its notification is tapped. Previously always 10 minutes.
 - New `NotificationResponse.isStop`, because the `actionId` of the stop button differs between Android and iOS.
 
 ### Android
 
+- New `startPreview()` and `stopPreview()`: play the sound, volume and vibration of an alarm without an alarm or a notification.
+- `VolumeSettings.volume` was applied to the system volume and to the player, so 0.5 sounded like 0.25. Now it only sets the system volume, rounded to the nearest step and at least the lowest one.
+- An alarm with `VibrationSettings(enabled: false)` no longer vibrates once. The notification channel has a new id (`alarm_plus_ringing`) for this, so changes that a user made to the old one are lost.
+- The phone's own alarm volume comes back even if the app is killed while an alarm rings.
+- A clock change while the volume fades in no longer keeps the alarm quiet.
 - `onDidReceiveBackgroundNotificationResponse` is called when Stop or Snooze is tapped in the notification. Previously it never was, because the plugin rejected its own negative callback handle.
 - Stop and Snooze in the notification work even if the background isolate can't start, and before it does.
 - Uses Flutter's built-in Kotlin, so Flutter no longer warns about the plugin.

@@ -4,6 +4,7 @@ import com.psb.alarm_plus.core.AlarmConstants
 import com.psb.alarm_plus.core.AlarmJson
 import com.psb.alarm_plus.core.autoSnoozeAtMs
 import com.psb.alarm_plus.core.isAwaitingTrigger
+import com.psb.alarm_plus.core.snoozeMinutes
 import com.psb.alarm_plus.data.AlarmEntity
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -52,6 +53,19 @@ internal class AlarmSchedulerTest {
     fun autoSnoozeAtMs_isTenMinutesAfterTheRingingEnds() {
         val alarm = ringing(mapOf("ringDurationMs" to 5 * 60_000))
         assertEquals(1_000L + 15 * 60_000L, alarm.autoSnoozeAtMs())
+    }
+
+    @Test
+    fun autoSnoozeAtMs_followsTheSnoozeDuration() {
+        val settings = mapOf("ringDurationMs" to 60_000, "snoozeDurationMs" to 20 * 60_000)
+        assertEquals(1_000L + 21 * 60_000L, ringing(settings).autoSnoozeAtMs())
+    }
+
+    @Test
+    fun snoozeMinutes_isTenByDefaultAndAtLeastOne() {
+        assertEquals(10, ringing(emptyMap()).snoozeMinutes())
+        assertEquals(5, ringing(mapOf("snoozeDurationMs" to 5 * 60_000)).snoozeMinutes())
+        assertEquals(1, ringing(mapOf("snoozeDurationMs" to 10_000)).snoozeMinutes())
     }
 
     @Test
